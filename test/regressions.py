@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from build_system_parser import CompileCommands, Make, Ninja, find_build_system, main
+from build_system_parser import Cargo, CMake, CompileCommands, Make, Ninja, find_build_system, main
 from build_system_parser.common import Target, inject_env, run_cmd
 
 TEST_DIR = Path(__file__).parent.absolute()
@@ -74,3 +74,42 @@ def test_cli(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         main()
     assert "not found" in capsys.readouterr().out
+
+
+def test_make_lowercase_makefile_in_dir(tmp_path):
+    """ GNU make also reads `makefile` and `GNUmakefile` (e.g. lua, libtommath) """
+    (tmp_path / "makefile").write_text("hello:\n\techo hi\n")
+    assert Make(tmp_path).target("hello")
+
+
+def test_cargo_package_name_is_ambiguous(tmp_path):
+    """ `-p foo` is ambiguous if foo depends on another version of itself (serde_json) """
+    manifest = '[package]\nname = "foo"\nversion = "{}"\nedition = "2021"\n'
+    (tmp_path / "old" / "src").mkdir(parents=True)
+    (tmp_path / "old" / "Cargo.toml").write_text(manifest.format("0.1.0"))
+    (tmp_path / "old" / "src" / "lib.rs").write_text("")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text(manifest.format("0.2.0")
+                                         + '[dev-dependencies]\nfoo = { path = "old" }\n')
+    (tmp_path / "src" / "lib.rs").write_text("")
+    c = Cargo(tmp_path)
+    assert c.build(c.target("foo"))
+
+
+def test_cargo_metadata_warnings(tmp_path):
+    """ warnings on stderr must not break `cargo metadata` parsing (fuzztest) """
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["a"]\n')
+    (tmp_path / "a" / "src").mkdir(parents=True)
+    (tmp_path / "a" / "Cargo.toml").write_text(
+        '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n'
+        '[profile.release]\nopt-level = 3\n')  # ignored in a member: warning
+    (tmp_path / "a" / "src" / "lib.rs").write_text("")
+    assert Cargo(tmp_path / "a").target("a")
+
+
+def test_cmake_configure_failure_sets_error(tmp_path):
+    """ a failed configure must be visible, not look like `no targets` """
+    (tmp_path / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.14)\n"
+                                             "project(p C)\nmessage(FATAL_ERROR nope)\n")
+    c = CMake(tmp_path, build_path=tmp_path / "build")
+    assert c._error

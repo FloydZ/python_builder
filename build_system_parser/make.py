@@ -72,7 +72,12 @@ class Make(Builder):
         assert(nr_threads >= 0)
         self.threads(nr_threads)
 
-        makefile = check_if_file_or_path_containing(makefile, "Makefile")
+        # same lookup order as GNU make itself
+        for name in ("GNUmakefile", "makefile", "Makefile"):
+            found = check_if_file_or_path_containing(makefile, name)
+            if found:
+                break
+        makefile = found
         if not makefile:
             self._error = True
             logging.error("Makefile not available")

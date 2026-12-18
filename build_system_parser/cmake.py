@@ -37,14 +37,14 @@ class CMake(Builder):
         """
         super().__init__()
 
-        self.__error = False
+        self._error = False
 
         self.make = Make.CMD
         self.cmake = cmake_bin or CMake.CMD
 
         cmake_file = check_if_file_or_path_containing(cmake_file, "CMakeLists.txt")
         if not cmake_file:
-            self.__error = True
+            self._error = True
             logging.error("CMakeLists.txt not available")
             return
 
@@ -77,7 +77,7 @@ class CMake(Builder):
         logging.debug(cmd)
         rc, data = run_cmd(cmd)
         if rc != 0:
-            self.__error = True
+            self._error = True
             logging.error("couldn't create the cmake project: %s", data)
             return
 
@@ -125,7 +125,7 @@ class CMake(Builder):
         :param add_flags:
         :param flags
         """
-        if self.__error:
+        if self._error:
             return False
 
         cmd = [self.cmake, '--build', self.__build_path, '--parallel', self._jobs(),

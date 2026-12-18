@@ -68,6 +68,9 @@ class Cargo(Builder):
 
         # first parse all metadata about the project
         self.__metadata = self.__get_metadata()
+        if self.__metadata is None:
+            self._error = True
+            return
         # next get the build path
         self.__build_path = self.__metadata["target_directory"]
         for package in self.__metadata["packages"]:
@@ -86,6 +89,9 @@ class Cargo(Builder):
                     run_function=self.run,
                     kind=t["kind"][0],
                     package=package["name"],
+                    # unambiguous, unlike the name: a crate can depend on
+                    # a registry version of itself (e.g. serde_json)
+                    package_id=package["id"],
                 )
                 self._targets.append(target)
 
@@ -136,9 +142,9 @@ class Cargo(Builder):
     def __select(target: Target) -> list[str]:
         """ cargo cli arguments selecting exactly `target` """
         if target.kind in _KIND_FLAGS:
-            return ["-p", target.package, _KIND_FLAGS[target.kind], target.name()]
+            return ["-p", target.package_id, _KIND_FLAGS[target.kind], target.name()]
         # `--lib` takes no name: there is at most one library per package
-        return ["-p", target.package, "--lib"]
+        return ["-p", target.package_id, "--lib"]
 
     def available(self) -> bool:
         """
@@ -167,7 +173,7 @@ class Cargo(Builder):
         ver = re.findall(r"\d.\d+.\d?", data)
         assert len(ver) >= 1
         return ver[0]
-    def __get_metadata(self) -> dict:
+    def __get_metadata(self) -> dict | None:
         """
         runs:
             cargo metadata --format-version=1 --no-deps
@@ -246,10 +252,12 @@ class Cargo(Builder):
         """
         cmd = [self.cargo, "metadata", "--format-version=1", "--no-deps"]
         b, data = run_cmd(cmd, cwd=self.__path)
-        assert b == 0
-        assert len(data) == 1
-        data = json.loads(data[0])
-        return data
+        # stderr is merged into the output: skip warnings printed by cargo
+        lines = [line for line in data if line.startswith("{")]
+        if b != 0 or len(lines) != 1:
+            logging.error("cargo metadata failed %d: %s", b, data)
+            return None
+        return json.loads(lines[0])
 
     def __str__(self):
         return "cargo runner"
