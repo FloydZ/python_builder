@@ -3,8 +3,14 @@ name = "build_system_parser"
 version = "0.0.3"
 description = "Control all Build Systems"
 readme = "README.md"
-requires-python = ">=3.8"
-license = { text = "MIT" }
+requires-python = ">=3.10"
+license = "MIT"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Topic :: Software Development :: Build Tools",
+]
 
 authors = [
   { name = "FloydZ", email = "floyd@example.com" }
@@ -14,18 +20,36 @@ maintainers = [
   { name = "FloydZ", email = "floyd@example.com" }
 ]
 
-dependencies = [
-    "pylint",
-    "pytest",
-]
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
 
 [project.urls]
 "Homepage" = "https://github.com/FloydZ/build_system_parser"
 "Repository" = "https://github.com/FloydZ/build_system_parser"
 
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project.scripts]
 build_system_parser = "build_system_parser.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["build_system_parser*"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+# the test modules are named after the builder they test, e.g. `make.py`
+python_files = ["*.py"]
+# bazel-* symlinks and cargo's target/ contain third party tests
+norecursedirs = ["bazel-*", "target", "files"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, pyupgrade, bugbear
+select = ["E", "F", "W", "I", "UP", "B"]

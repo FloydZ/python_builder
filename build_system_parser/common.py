@@ -2,9 +2,10 @@
 """ contains all functions/classes which are needed by all builders """
 import logging
 import os.path
-from typing import Union, Callable, List, Tuple
+import signal
+from collections.abc import Callable
 from pathlib import Path
-from subprocess import Popen, PIPE, STDOUT
+from subprocess import DEVNULL, PIPE, STDOUT, Popen, TimeoutExpired
 
 
 class Target:
@@ -13,12 +14,15 @@ class Target:
     :param build_path: full path (including file name) to the build result
             this is used to run/execute the final binary
     :param build_commands: list of commands to build the target
+    :param kind: the kind of the target in the terms of its build system,
+            e.g. `executable` (CMake), `cc_library` (Bazel), `bin` (Cargo),
+            None if unknown
     """
     def __init__(self, name: str,
-                 build_path: Union[str, Path],
-                 build_commands: List[str],
-                 build_function: Union[Callable, None] = None,
-                 run_function: Union[Callable, None] = None,
+                 build_path: str | Path,
+                 build_commands: list[str],
+                 build_function: Callable | None = None,
+                 run_function: Callable | None = None,
                  **kwargs):
         """
         :param name: TODO
@@ -38,10 +42,11 @@ class Target:
         self.__build_function = build_function
         self.__run_function = run_function
 
+        self.kind = None
         for k, v in kwargs.items():
             self.__dict__[k] = v
 
-    def build_commands(self) -> List[str]:
+    def build_commands(self) -> list[str]:
         """
         :return: a list of str commands which can be executed
                 via cli to build the target
@@ -70,16 +75,17 @@ class Target:
     def __repr__(self) -> str:
         return str(self.__dict__)
 
-    def build(self) -> bool:
+    def build(self, rebuild: bool = True) -> bool:
         """
         NOTE: no additional flags are passed
+        :param rebuild: rebuild the target even if it is up to date
         """
         if not self.__build_function:
             logging.error("no build function")
             return False
-        return self.__build_function(self)
+        return self.__build_function(self, rebuild=rebuild)
 
-    def run(self) -> Union[bool, str]:
+    def run(self) -> bool | str:
         """
         execute the build executable.
         :return: STDOUT of the binary
@@ -90,40 +96,56 @@ class Target:
             return False
         return self.__run_function(self)
 
-    def kind(self) -> str:
-        """
-        :return either ["binary", "library", "test"]
-        """
-        return "TODO"
-
 
 class Builder:
     """
     wrapper class of all the different project builders
     """
+    # default timeout in seconds for every command, None = no limit. Unlike
+    # `timeout()` it also applies to the commands run by the constructors.
+    TIMEOUT: float | None = None
+
     def __init__(self):
         self._error = False
         self._targets = []
 
         # how many threads are used to build a target
         self._threads = 1
+        self._timeout = self.TIMEOUT
 
     def threads(self, t: int):
-        """ set the number of threads to build a target """
-        if t < 1:
+        """ set the number of threads to build a target, 0 = all available """
+        if t < 0:
             logging.error("wrong thread number")
             return self
 
-        self._threads = 1
+        self._threads = t
         return self
 
-    def run(self, target: Target) -> List[str]:
+    def timeout(self, seconds: float | None):
+        """ limit every command (configure, build, run, ...) of this builder
+        to `seconds`, None = no limit """
+        self._timeout = seconds
+        return self
+
+    def _run(self, cmd: list, cwd: str | Path = "", env: dict | None = None,
+             merge_stderr: bool = True):
+        """ `run_cmd` with the timeout of this builder """
+        return run_cmd(cmd, cwd=cwd, env=env, timeout=self._timeout,
+                       merge_stderr=merge_stderr)
+
+    def _jobs(self) -> str:
+        """ the number of parallel jobs as a cli argument """
+        return str(self._threads or os.cpu_count() or 1)
+
+    def run(self, target: Target) -> list[str]:
         """
         runs the target
         :param target:
         :return the output of the shell
         """
-        return run_file(target.build_path())
+        _, out = run_file(target.build_path(), timeout=self._timeout)
+        return out
 
     def targets(self) -> list[Target]:
         """
@@ -135,26 +157,22 @@ class Builder:
             return []
         return self._targets
 
-    def target(self, name: str) -> Union[Target, None]:
+    def target(self, name: str) -> Target | list[Target]:
         """
-        NOTE: this function fallbacks to the `in` operator if no exact match 
+        NOTE: this function fallbacks to the `in` operator if no exact match
             is found.
         :param name: name of the executable/binary/library
-        :return: the target with the name `name`
+        :return: all targets named `name`, e.g. the library and the binary
+            of a cargo package. A single match is returned as the `Target`
+            itself, no match as an empty list.
         """
-        for t in self.targets():
-            if name == t.name():
-                return t
+        found = [t for t in self.targets() if name == t.name()]
+        if not found:
+            # fallback
+            found = [t for t in self.targets() if name in t.name()]
+        return found[0] if len(found) == 1 else found
 
-        # fallback
-        for t in self.targets():
-            if name in t.name():
-                return t
-
-        # should never be reached
-        return None
-
-    def is_valid_target(self, target: Union[str, Target]) -> bool:
+    def is_valid_target(self, target: str | Target) -> bool:
         """
         :param target: the string or `Target` to check if its exists
         :return true/false: if the target name is valid or not
@@ -167,25 +185,17 @@ class Builder:
         return False
 
 
-def clean_lines(lines: Union[List[str], List[bytes]]) -> List[str]:
+def clean_lines(lines: list[str] | list[bytes]) -> list[str]:
     """
     :param lines: output of p.stdout.readlines()
-    :return the cleaned lines
+    :return the lines as str, unchanged otherwise (invalid UTF-8 is replaced)
     """
-    if len(lines) == 0:
-        return []
-
-    if isinstance(lines[0], bytes):
-        lines = [line.decode("utf-8") for line in lines]
-
-    lines = [a.replace("b'", "")
-              .replace("\\n'", "")
-              .lstrip() for a in lines]
-    return lines
+    return [line.decode("utf-8", errors="replace") if isinstance(line, bytes) else line
+            for line in lines]
 
 
-def check_if_file_or_path_containing(n: Union[str, Path],
-                                     b: str = "") -> Union[Path, None]:
+def check_if_file_or_path_containing(n: str | Path,
+                                     b: str = "") -> Path | None:
     """
     checks whether `n` is a file and if not it checks if `n`
     is a directory containing a file name `b`.
@@ -218,13 +228,19 @@ def check_if_file_or_path_containing(n: Union[str, Path],
     return t[0]
 
 
-def run_file(file: Union[Path, str],
-             cwd: Union[str,Path] = "") -> Tuple[int, list[str]]:
+# return code of a command which was killed because of its timeout (as `timeout`)
+TIMEOUT_RC = 124
+
+
+def run_file(file: Path | str,
+             cwd: str | Path = "",
+             timeout: float | None = None) -> tuple[int, list[str]]:
     """
     NOTE: this function does non perform any sanity checks
         like checking the return value
     :param file: runs it
     :param cwd: working directory
+    :param timeout: in seconds, see `run_cmd`
     :return list of str of the output
     """
     if isinstance(file, Path):
@@ -232,30 +248,45 @@ def run_file(file: Union[Path, str],
     file = os.path.abspath(file)
     assert os.path.isfile(file)
     cmd = [file]
-    return run_cmd(cmd, cwd=cwd)
+    return run_cmd(cmd, cwd=cwd, timeout=timeout)
 
 
-def run_cmd(cmd: List[str],
-            cwd: Union[str, Path] = "") -> Tuple[int, list[str]]:
+def run_cmd(cmd: list[str],
+            cwd: str | Path = "",
+            env: dict | None = None,
+            timeout: float | None = None,
+            merge_stderr: bool = True) -> tuple[int, list[str]]:
     """
     NOTE: this function does non perform any sanity checks
         like checking the return value
     :param cmd: runs it
     :param cwd: working directory
+    :param env: environment of the process, defaults to the current one
+    :param timeout: in seconds, None = no limit. On timeout the command and
+        everything it started (e.g. the compilers of a `make`) is killed and
+        `TIMEOUT_RC` is returned.
+    :param merge_stderr: return stdout and stderr interleaved (the default).
+        If False, only stdout is returned, which is what to parse; stderr is
+        appended only if the command fails, for diagnostics.
     :return returncode and list of str of the output
     """
-    if cwd == "":
-        cwd_ = None
-    else:
-        cwd_ = cwd
-
-    with Popen(cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT,
-               close_fds=True, cwd=cwd_) as p:
-        p.wait()
-        assert p.stdout
-        data = p.stdout.readlines()
-        data = clean_lines(data)
-        return p.returncode, data
+    # `communicate` drains the pipe while waiting; `Popen.wait()` followed by
+    # `readlines()` deadlocks once the output exceeds the pipe buffer.
+    # With a timeout the command gets its own process group to kill.
+    with Popen([str(c) for c in cmd], stdin=DEVNULL, stdout=PIPE,
+               stderr=STDOUT if merge_stderr else PIPE,
+               cwd=cwd or None, env=env, start_new_session=timeout is not None) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+            rc = p.returncode
+        except TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            out, err = p.communicate()
+            logging.error("timeout after %ss: %s", timeout, cmd)
+            rc = TIMEOUT_RC
+    if rc != 0 and err:
+        out += err
+    return rc, clean_lines(out.splitlines(keepends=True))
 
 
 def inject_env(env: dict, var: str, add_flags: str = "", flags: str = ""):
@@ -275,4 +306,4 @@ def inject_env(env: dict, var: str, add_flags: str = "", flags: str = ""):
             if var not in env.keys():
                 env[var] = add_flags
             else:
-                env[var] += add_flags
+                env[var] += " " + add_flags

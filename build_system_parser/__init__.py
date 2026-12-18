@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """ main module of `build_system_parser` """
 
-import sys
 import argparse
+import sys
 
+from .autotools import Autotools
 from .bazel import Bazel
+from .builder import find_build_files, find_build_system
 from .cargo import Cargo
 from .cmake import CMake
-from .compile_commands import CompileCommands
+from .common import Builder
 from .compile import Compile
+from .compile_commands import CompileCommands
 from .make import Make
+from .meson import Meson
 from .ninja import Ninja
-from .builder import find_build_system
 
+__all__ = ["Autotools", "Bazel", "Cargo", "CMake", "Compile", "CompileCommands", "Make",
+           "Meson", "Ninja", "find_build_files", "find_build_system", "main"]
 
 builders = [
-    'bazel', 'make', 'cmake', 'ninja', 'cargo', 'compile_commands', 'compile'
+    'bazel', 'make', 'cmake', 'ninja', 'cargo', 'compile_commands', 'compile',
+    'meson', 'autotools'
 ]
 
 def main():
@@ -31,6 +37,18 @@ def main():
                         help="Specify the target to build.")
     parser.add_argument('--path', '-p', required=True,
                         help="Path to the build file (e.g., Makefile, CMakeLists.txt).")
+    # NOTE: values starting with '-' need the `=` form: --add-flags=-O3
+    parser.add_argument('--add-flags', default="",
+                        help="Compiler flags appended to the project's flags, "
+                             "e.g. --add-flags='-O3 -march=native'.")
+    parser.add_argument('--flags', default="",
+                        help="Compiler flags replacing the project's flags, e.g. --flags=-O2.")
+    parser.add_argument('--no-rebuild', action='store_true',
+                        help="Do not rebuild the target if it is up to date.")
+    parser.add_argument('--jobs', '-j', type=int, default=1,
+                        help="Number of parallel jobs, 0 = all cores (default: 1).")
+    parser.add_argument('--timeout', type=float, default=None,
+                        help="Kill any command (configure, build, ...) after this many seconds.")
     args = parser.parse_args()
 
     builder_map = {
@@ -40,7 +58,9 @@ def main():
         'ninja': Ninja,
         'cargo': Cargo,
         'compile': Compile,
-        'compile_commands': CompileCommands
+        'compile_commands': CompileCommands,
+        'meson': Meson,
+        'autotools': Autotools,
     }
 
     builder_class = builder_map.get(args.builder)
@@ -49,13 +69,22 @@ def main():
         sys.exit(1)
 
     try:
-        builder = builder_class(args.path)
-        available_targets = builder.targets()
-        if args.target not in available_targets:
-            print(f"Target '{args.target}' not found in available targets: {available_targets}")
-            sys.exit(1)
+        # also limits the commands the constructor runs (configure, ...)
+        Builder.TIMEOUT = args.timeout
+        builder = builder_class(args.path).threads(args.jobs)
         target = builder.target(args.target)
-        builder.build(target)
+        if not target:
+            names = [t.name() for t in builder.targets()]
+            print(f"Target '{args.target}' not found in available targets: {names}")
+            sys.exit(1)
+        if isinstance(target, list):
+            names = [t.name() for t in target]
+            print(f"Target '{args.target}' is ambiguous, it matches: {names}")
+            sys.exit(1)
+        if not builder.build(target, add_flags=args.add_flags, flags=args.flags,
+                             rebuild=not args.no_rebuild):
+            print(f"Failed to build target '{args.target}' using {args.builder}.")
+            sys.exit(1)
         print(f"Successfully built target '{args.target}' using {args.builder}.")
     except FileNotFoundError as e:
         print(f"Build file not found: {e}")

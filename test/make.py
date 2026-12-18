@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ test make.py """
 import os
+
 from build_system_parser.make import Make
 
 TEST_PATH = "test/make/"
@@ -10,7 +11,7 @@ def test_make():
     m = Make(TEST_PATH + "Makefile")
     assert m.available()
     assert m.__version__()
-    assert len(m.targets()) == 5
+    assert len(m.targets()) == 6  # incl. the .PHONY `all`
 
 
 def test_make_path():
@@ -18,7 +19,7 @@ def test_make_path():
     m = Make(TEST_PATH)
     assert m.available()
     assert m.__version__()
-    assert len(m.targets()) == 5
+    assert len(m.targets()) == 6  # incl. the .PHONY `all`
 
 
 def test_make_build():
@@ -26,7 +27,7 @@ def test_make_build():
     m = Make(TEST_PATH + "Makefile")
     assert m.available()
     assert m.__version__()
-    assert len(m.targets()) == 5
+    assert len(m.targets()) == 6  # incl. the .PHONY `all`
     t = m.target("simple")
     assert t
     assert m.build(t, "")
@@ -38,7 +39,7 @@ def test_make_target_build_run():
     m = Make(TEST_PATH + "Makefile")
     assert m.available()
     assert m.__version__()
-    assert len(m.targets()) == 5
+    assert len(m.targets()) == 6  # incl. the .PHONY `all`
     t = m.target("simple")
     assert t
     assert t.build()
@@ -47,16 +48,13 @@ def test_make_target_build_run():
         assert ret
 
 def test_all():
-    """ parser all Makefile test files """
-    dir_ = "test/cmake/files"
-    directory = os.fsencode(dir_)
-    for file in os.listdir(directory):
-        filename = os.fsdecode(file)
-        c = Make(filename)
+    """ parse all Makefile test files (their sources are not available) """
+    dir_ = TEST_PATH + "files"
+    for filename in os.listdir(dir_):
+        c = Make(os.path.join(dir_, filename))
         assert c.available()
         assert c.__version__()
-        for target in c.targets():
-            assert c.build(target)
+        assert c.targets(), filename
 
 
 if __name__ == "__main__":

@@ -25,12 +25,19 @@ let
     gnumake
     cmake
     bazel_7 # NOTE: this needed as otherwise the bazel files cannot be parsed
+    # `bazel8` for test/bazel8.py
+    (writeShellScriptBin "bazel8" ''exec ${bazel_8}/bin/bazel "$@"'')
     ninja
     cargo
+    meson
+    autoconf
+    automake
+    libtool
+    pkg-config
 
     # Dev helpers
     ruff
-    jetbrains.pycharm-community
+    # jetbrains.pycharm-community
 
     # Additional build dependencies
     clang
@@ -46,7 +53,7 @@ let
     git
     openssh
     rsync
-  ] ++ (lib.optionals pkgs.stdenv.isLinux ([
+  ] ++ (lib.optionals pkgs.stdenv.hostPlatform.isLinux ([
   ]));
 
   lib-path = with pkgs; lib.makeLibraryPath buildInputs;
@@ -69,7 +76,6 @@ let
       fi
       source ./$VENV/bin/activate
       export PYTHONPATH=$PYTHONPATH:`pwd`/$VENV/${myPython.sitePackages}/
-      ./build.sh
       pip install -e .
 
       # setup the buildsystems

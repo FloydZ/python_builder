@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """wrapper around `cargo`"""
 
-import logging
-import re
 import json
+import logging
 import os.path
-from subprocess import Popen, PIPE, STDOUT
-from typing import Union, List
+import re
 from os.path import join
 from pathlib import Path
+from subprocess import PIPE, STDOUT, Popen
 
-from .common import Target, Builder, check_if_file_or_path_containing, inject_env, run_cmd
+from .common import Builder, Target, check_if_file_or_path_containing, inject_env
+
+# cargo cli flag selecting a target of the given kind, the remaining
+# library kinds (lib, rlib, dylib, cdylib, staticlib, proc-macro) map to --lib
+_KIND_FLAGS = {"bin": "--bin", "example": "--example", "test": "--test", "bench": "--bench"}
 
 
 class Cargo(Builder):
@@ -22,8 +25,8 @@ class Cargo(Builder):
 
     def __init__(
         self,
-        file: Union[str, Path],
-        build_path: Union[str, Path] = "",
+        file: str | Path,
+        build_path: str | Path = "",
         cargo_cmd: str = "cargo",
         nr_threads: int = 1
     ):
@@ -40,11 +43,10 @@ class Cargo(Builder):
             0 = all available
         """
         super().__init__()
-        if cargo_cmd:
-            Cargo.CMD = cargo_cmd
+        self.cargo = cargo_cmd or Cargo.CMD
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         file_ = check_if_file_or_path_containing(file, "Cargo.toml")
         if not file_:
@@ -57,39 +59,49 @@ class Cargo(Builder):
         # that's the full path to the cargo.toml (including the name of the cargo.toml)
         self.__file = Path(os.path.abspath(file))
 
-        # that's only the name of the cargo.tmpl
-        self.__file_name = self.__file.name
-
         # only the path of the cargo.toml
         self.__path = self.__file.parent
 
         # first parse all metadata about the project
         self.__metadata = self.__get_metadata()
+        if self.__metadata is None:
+            self._error = True
+            return
         # next get the build path
         self.__build_path = self.__metadata["target_directory"]
         for package in self.__metadata["packages"]:
             targets = package["targets"]
             for t in targets:
+                if t["kind"][0] == "custom-build":
+                    continue  # build.rs, not buildable on its own
                 # TODO build path not available?
                 target = Target(
                     t["name"],
-                    join(self.__build_path, "/release/" + t["name"]),
+                    # NOTE: build() uses the default `debug` profile
+                    join(self.__build_path, "debug",
+                         "examples" if t["kind"][0] == "example" else "", t["name"]),
                     [],
                     build_function=self.build,
                     run_function=self.run,
                     kind=t["kind"][0],
+                    package=package["name"],
+                    # unambiguous, unlike the name: a crate can depend on
+                    # a registry version of itself (e.g. serde_json)
+                    package_id=package["id"],
                 )
                 self._targets.append(target)
 
     def build(self,
               target: Target,
-              add_flags: str = "", flags
-              : str = ""):
+              add_flags: str = "",
+              flags: str = "",
+              rebuild: bool = True):
         """
         these flags are injected into `RUSTFLAGS`
         :param target: to build
         :param add_flags: TODO
         :param flags: TODO
+        :param rebuild: rebuild even if up to date (cleans the package first)
         """
         assert isinstance(target, Target)
         if self._error:
@@ -101,33 +113,39 @@ class Cargo(Builder):
 
         kind = target.kind
         assert isinstance(kind, str)
-        cmd = [Cargo.CMD, "build", "--jobs", self.__nr_threads, "--" + kind, target.name()]
+        if rebuild:
+            # only the package itself, its dependencies stay built
+            self._run([self.cargo, "clean", "-p", target.package_id], cwd=self.__path)
+        cmd = [self.cargo, "build", "--jobs", self._jobs()] + self.__select(target)
         logging.debug(cmd)
-        with Popen(
-            cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT, close_fds=True, cwd=self.__path
-        ) as p:
-            p.wait()
+        rc, data = self._run(cmd, cwd=self.__path, env=env)
+        if rc != 0:
+            logging.error("ERROR Build %d: %s", rc, data)
+            return False
 
-            # return the output of the make command only a little bit nicer
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = [str(a).replace("b'", "").replace("\\n'", "").lstrip() for a in data]
-            if p.returncode != 0:
-                logging.error("ERROR Build %d: %s", p.returncode, data)
-                return False
-
-            # TODO copy back
-            target.is_build()
+        # TODO copy back
+        target.is_build()
         return True
 
-    def run(self, target: Target) -> List[str]:
+    def run(self, target: Target) -> list[str]:
         """
         runs the target
         """
-        run_or_build = "run" if target.kind != "bench" else "bench"
-        cmd = [Cargo.CMD, run_or_build, target.name()]
-        _, r = run_cmd(cmd, cwd=self.__path)
+        subcommand = {"bench": "bench", "test": "test"}.get(target.kind, "run")
+        if target.kind not in _KIND_FLAGS:
+            logging.error("cannot run the library target %s", target.name())
+            return []
+        cmd = [self.cargo, subcommand] + self.__select(target)
+        _, r = self._run(cmd, cwd=self.__path)
         return r
+
+    @staticmethod
+    def __select(target: Target) -> list[str]:
+        """ cargo cli arguments selecting exactly `target` """
+        if target.kind in _KIND_FLAGS:
+            return ["-p", target.package_id, _KIND_FLAGS[target.kind], target.name()]
+        # `--lib` takes no name: there is at most one library per package
+        return ["-p", target.package_id, "--lib"]
 
     def available(self) -> bool:
         """
@@ -135,7 +153,7 @@ class Cargo(Builder):
         NOTE: this function will check whether the given command in the constructor
         is available.
         """
-        cmd = [Cargo.CMD, "--version"]
+        cmd = [self.cargo, "--version"]
         logging.debug(cmd)
         with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True) as p:
             p.wait()
@@ -144,10 +162,10 @@ class Cargo(Builder):
                 return False
         return True
 
-    def __version__(self) -> Union[str, None]:
+    def __version__(self) -> str | None:
         """returns the version of the installed/given `cargo`"""
-        cmd = [Cargo.CMD, "--version"]
-        b, data = run_cmd(cmd)
+        cmd = [self.cargo, "--version"]
+        b, data = self._run(cmd)
         if b != 0:
             return None
 
@@ -156,11 +174,11 @@ class Cargo(Builder):
         ver = re.findall(r"\d.\d+.\d?", data)
         assert len(ver) >= 1
         return ver[0]
-    def __get_metadata(self) -> dict:
+    def __get_metadata(self) -> dict | None:
         """
         runs:
             cargo metadata --format-version=1 --no-deps
-        :return 
+        :return
         {
             "packages": [
                 {
@@ -233,12 +251,13 @@ class Cargo(Builder):
             "metadata": null
         }
         """
-        cmd = [Cargo.CMD, "metadata", "--format-version=1", "--no-deps"]
-        b, data = run_cmd(cmd, cwd=self.__path)
-        assert b == 0
-        assert len(data) == 1
-        data = json.loads(data[0])
-        return data
+        cmd = [self.cargo, "metadata", "--format-version=1", "--no-deps"]
+        b, data = self._run(cmd, cwd=self.__path, merge_stderr=False)
+        lines = [line for line in data if line.startswith("{")]
+        if b != 0 or len(lines) != 1:
+            logging.error("cargo metadata failed %d: %s", b, data)
+            return None
+        return json.loads(lines[0])
 
     def __str__(self):
         return "cargo runner"

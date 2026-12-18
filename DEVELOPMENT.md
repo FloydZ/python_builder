@@ -6,7 +6,7 @@ To install the program in such a way that it is still editable from the source
 tree, run the following from the repo's base directory:
 
 ```bash
-pip install --editable .
+pip install --editable . --group dev
 ```
 
 For more information, refer to
@@ -19,18 +19,12 @@ pytest
 
 ## Uploading to PyPI
 
-First, make sure all of the required tools are installed and up-to-date:
+Releases are published to PyPI by `.github/workflows/publish.yml` when a
+GitHub release is created. To build the artifacts locally:
 
 ```bash
-python -m pip install --user --upgrade setuptools wheel twine
-```
-
-Then build and upload the artifacts by running these commands from the repo's
-base directory:
-
-```bash
-python setup.py sdist bdist_wheel
-python -m twine upload dist/*
+python -m pip install --upgrade build
+python -m build
 ```
 
 For more information, refer to

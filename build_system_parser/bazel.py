@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """ wrapper around `bazel`"""
-import logging
-import tempfile
-import re
-import os
 import itertools
-from subprocess import Popen, PIPE, STDOUT
+import logging
+import os
+import re
+import shlex
+import tempfile
 from pathlib import Path
-from typing import Union, List, Any
 
-from .common import Target, Builder, clean_lines, run_cmd
+from .common import Builder, Target
 
 
 class Bazel(Builder):
@@ -18,15 +17,9 @@ class Bazel(Builder):
     """
     CMD = "bazel"
 
-    # build_target: //main:hello-world
-    # returns: {"label": "hello-world", "path": "bazel-out/k8-fastbuild/bin/main/hello-world"}
-    get_build_path_cmd = ("bazel cquery ${build_target} --output=starlark "
-                          "--starlark:expr='{\"label\": target.label.name, \"path\": target.files."
-                          "to_list()[0].path}'")
 
-
-    def __init__(self, bazel_path: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, bazel_path: str | Path,
+                 build_path: str | Path = "",
                  bazel_binary: str = "",
                  nr_threads: int = 1):
         """
@@ -42,11 +35,10 @@ class Bazel(Builder):
             0 = all available
         """
         super().__init__()
-        if bazel_binary:
-            Bazel.CMD = bazel_binary
+        self.bazel = bazel_binary or Bazel.CMD
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         self.target_choices = ['cc', 'py']
         self.rule_choices = ['binary', 'library', 'test']
@@ -58,8 +50,6 @@ class Bazel(Builder):
         self.__all_choices = Bazel.filter_choices(self.target_choices,
                                                   self.rule_choices,
                                                   target, rule)
-        self.__build_files = Bazel.find_build_files(self.__bazel_path)
-        assert self.__build_files
 
         # build path
         if build_path:
@@ -69,61 +59,76 @@ class Bazel(Builder):
             t = tempfile.gettempdir()
             self.__build_path = Path(t)
 
-        # list of the form:
-        #   [ // main: hello-world, hello-world],
-        #   [ // main: hello-greet, hello-greet],
-        self.__targets = Bazel.bzlst(self.__build_files, self.__bazel_path, self.__all_choices)
-        assert self.__targets
-        self._targets = [Target(o[1], self.__build_path,
-                                [o[0]], self.build, self.run)
-            for o in self.__targets]
+        # let bazel evaluate the BUILD/BUILD.bazel files (macros, globs, ...)
+        # and return labels like `//main:hello-world`, `//:root-target`
+        kinds = "|".join(self.__all_choices)
+        cmd = [self.bazel, "query", "--noshow_progress", "--keep_going",
+               f'kind("^({kinds}) rule$", //...)', "--output=label_kind"]
+        rc, data = self._run(cmd, cwd=self.__bazel_path, merge_stderr=False)
+        # 3: partial result, some packages could not be loaded. E.g. stale
+        # `bazel-*` symlinks (from another output root or bazel version) are
+        # not recognized as such, so `//...` descends into them.
+        if rc not in (0, 3):
+            self._error = True
+            logging.error("bazel query failed: %s", data)
+            return
+        if rc == 3:
+            logging.warning("bazel query: some packages failed to load: %s", data)
+        # lines like `cc_binary rule //main:hello-world`, without the targets
+        # below the top-level symlinks, which are bazel's output directories
+        found = [line.split() for line in data if " rule //" in line]
+        found = [(kind, r, label) for kind, r, label in found
+                 if not (Path(self.__bazel_path) / re.split("[/:]", label[2:])[0]).is_symlink()]
+        self._targets = [Target(label.split(":")[-1], self.__build_path,
+                                [label], self.build, self.run, kind=kind)
+                         for kind, _, label in found]
 
     def build(self, target: Target,
-              add_flags: Union[str, List[str]] = "",
-              flags: str = "") -> bool :
+              add_flags: str | list[str] = "",
+              flags: str = "",
+              rebuild: bool = True) -> bool:
         """
         :param target: target to build
         :param add_flags: if passed will be appended to the original flags
         :param flags: if this flag is set, all compiler flags (even the original)
-            ones will be overwritten. TODO not supported
+            ones will be overwritten: the toolchain's default compile flags
+            (-Wall, -fstack-protector, ...) are disabled
+        :param rebuild: rebuild even if up to date. NOTE: bazel has no
+            per-target clean, this runs `bazel clean` for the whole workspace
         :return true or false
         """
-        # run bazel sync first, to make sure that all dependencies are there.
-        # self.__run(["sync"])
+        if rebuild:
+            self._run([self.bazel, "clean"], cwd=self.__bazel_path)
 
         # next construct the build command
-        cmd = [Bazel.CMD, 'build', "--jobs", self.__nr_threads, 
+        cmd = [self.bazel, 'build', "--jobs", self._jobs(),
                target.build_commands()[0]]
 
+        if flags:
+            cmd.append("--features=-default_compile_flags")
+            add_flags = flags
         if isinstance(add_flags, str):
-            if add_flags == "":
-                add_flags = []
-            else:
-                add_flags = add_flags.split(",")
+            # same format as for the other builders, e.g. "-O3 -march=native"
+            add_flags = shlex.split(add_flags)
 
         for f in add_flags:
             cmd += [f"--copt={f}"]
 
         logging.debug(cmd)
-        with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True,
-                   cwd=self.__bazel_path) as p:
-            p.wait()
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = clean_lines(data)
-            if p.returncode != 0:
-                logging.error("couldnt build project: %s", data)
-                return False
+        rc, data = self._run(cmd, cwd=self.__bazel_path)
+        if rc != 0:
+            logging.error("couldnt build project: %s", data)
+            return False
 
         target.is_build()
         return True
 
-    def run(self, target: Target) -> List[str]:
+    def run(self, target: Target) -> list[str]:
         """
         runs the target
         """
-        cmd = [Bazel.CMD, 'run', target.build_commands()[0]]
-        _, ret = run_cmd(cmd, self.__bazel_path)
+        cmd = [self.bazel, 'run', target.build_commands()[0]]
+        _, ret = self._run(cmd, self.__bazel_path)
         return ret
 
     def available(self) -> bool:
@@ -132,99 +137,24 @@ class Bazel(Builder):
         NOTE: this function will check whether the given command in the constructor
         is available or not.
         """
-        cmd = [Bazel.CMD, '--version']
+        cmd = [self.bazel, '--version']
         logging.debug(cmd)
-        b, _ = run_cmd(cmd)
+        b, _ = self._run(cmd)
         return b == 0
 
     def __version__(self):
         """ returns the version of the installed/given `bazel` """
-        cmd = [Bazel.CMD, "--version"]
-        b, data = run_cmd(cmd)
+        cmd = [self.bazel, "--version"]
+        # stdout only: bazel may print notices on stderr (e.g. with TEST_TMPDIR)
+        b, data = self._run(cmd, merge_stderr=False)
         if b != 0:
             return None
-
-        assert len(data) == 1
-        data = data[0]
-        ver = re.findall(r'\d.\d+.\d', data)
-        assert len(ver) == 1
-        return ver[0]
+        ver = re.findall(r"\d+\.\d+\.\d+", "".join(data))
+        return ver[0] if ver else None
 
     def __str__(self):
         """ print only the name """
         return "bazel runner"
-
-    @staticmethod
-    def extract_rule_name(rule_list) -> List[str]:
-        """
-        :param rule_list
-        """
-        def _split_rule(x) -> str:
-            try:
-                return x.split('"')[1]
-            except IndexError:
-                return ""
-
-        result = [_split_rule(x) for x in rule_list]
-        return result
-
-    @staticmethod
-    def extract_specific_rule(rule_type,
-                              content) -> List[str]:
-        """
-        :param rule_type:
-        :param content:
-        :param target_path:
-        """
-        regex_rule = "\\(\\n.*"
-        rules = re.findall(f'{rule_type}{regex_rule}', content)
-        rule_names = Bazel.extract_rule_name(rules)
-        return rule_names
-
-    @staticmethod
-    def extract_bazel_rules(filename,
-                            ws_dir,
-                            filtered_choices: List[str]) -> List[List[str]]:
-        """
-        :param filename: path to a `BUILD` file
-        :param ws_dir: working dir
-        :param filtered_choices: something like:
-            ['cc_binary', 'cc_library', ... ]
-        :return [
-            # build command         target name
-            [//main:hello-world, hello-world],
-            [//main:hello-greet, hello-greet],
-        ]
-        """
-        # remove the `BUILD` from `filename`
-        dirname =os.path.dirname(filename)
-        # generate: `//main:hello-world`, which is something like the build commands
-        target_path = f'/{dirname.split(ws_dir)[1]}:'
-        with open(filename, 'r', encoding='utf-8') as f:
-            content = f.read()
-            out = [Bazel.extract_specific_rule(opt, content)
-                for _, opt in enumerate(filtered_choices)]
-            out = [o for o in out if len(o) > 0]
-            out = list(itertools.chain(*out))
-            out = [[target_path+o, o] for o in out]
-            return out
-
-    @staticmethod
-    def bzlst(build_files: List[Any],
-              ws_dir: str,
-              filtered_choices: List[str]):
-        """
-        :param build_files: list/generator of `BUILD` files
-        :param ws_dir: working dir
-        :param filtered_choices: something like:
-            ['cc_binary', 'cc_library', ... ]
-        :return [
-
-        ]
-        """
-        output_str = [Bazel.extract_bazel_rules(f, ws_dir, filtered_choices) for f in build_files]
-        flatten_lst = list(itertools.chain(*output_str))
-        return flatten_lst
 
     @staticmethod
     def find_build_files(path: str):
@@ -242,8 +172,8 @@ class Bazel(Builder):
         return ret
 
     @staticmethod
-    def filter_choices(target_choices: List[str],
-                       type_choices: List[str],
+    def filter_choices(target_choices: list[str],
+                       type_choices: list[str],
                        user_target: str,
                        user_type: str):
         """
