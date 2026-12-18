@@ -54,10 +54,15 @@ def test_compile_commands(tmp_path):
     assert (tmp_path / "m.o").exists()
 
 
-def test_bazel(tmp_path):
+def test_bazel(tmp_path, monkeypatch):
     """ the toolchain's default compile flags contain -Wall """
-    (tmp_path / "MODULE.bazel").write_text("")
-    (tmp_path / "m.c").write_text(SOURCE)
-    (tmp_path / "BUILD").write_text('cc_binary(name = "m", srcs = ["m.c"])\n')
-    b = Bazel(tmp_path)
+    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "bazel-root"))  # see bazel8.py
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    # since Bazel 9 the C++ rules must be loaded from rules_cc
+    (ws / "MODULE.bazel").write_text('bazel_dep(name = "rules_cc", version = "0.1.1")\n')
+    (ws / "BUILD").write_text('load("@rules_cc//cc:cc_binary.bzl", "cc_binary")\n'
+                              'cc_binary(name = "m", srcs = ["m.c"])\n')
+    (ws / "m.c").write_text(SOURCE)
+    b = Bazel(ws)
     check_flags(b, b.target("m"))
