@@ -30,7 +30,7 @@ let
 
     # Dev helpers
     ruff
-    jetbrains.pycharm-community
+    # jetbrains.pycharm-community
 
     # Additional build dependencies
     clang
@@ -46,7 +46,7 @@ let
     git
     openssh
     rsync
-  ] ++ (lib.optionals pkgs.stdenv.isLinux ([
+  ] ++ (lib.optionals pkgs.stdenv.hostPlatform.isLinux ([
   ]));
 
   lib-path = with pkgs; lib.makeLibraryPath buildInputs;

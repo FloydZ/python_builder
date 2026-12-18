@@ -5,12 +5,11 @@ wrapper around compile_commands.json
 import json
 import logging
 import os
+import shlex
 import tempfile
-from typing import Union
-from subprocess import Popen, PIPE, STDOUT
 from pathlib import Path
 
-from .common import Target, Builder, clean_lines
+from .common import Target, Builder, run_cmd
 
 
 class CompileCommands(Builder):
@@ -18,8 +17,8 @@ class CompileCommands(Builder):
     wrapper for the compile_commands.json file
     """
 
-    def __init__(self, file: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, file: str | Path,
+                 build_path: str | Path = "",
                  nr_threads : int = 1):
         """
         :param file: can be one of the following:
@@ -37,7 +36,7 @@ class CompileCommands(Builder):
         self.__error = False
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         # build path
         if build_path:
@@ -56,10 +55,11 @@ class CompileCommands(Builder):
             return
 
         for t in data:
-            path = Path(os.path.abspath(t["output"]))
+            # per spec `output` is optional and either `arguments` or
+            # `command` is given; CMake for example only emits `command`
+            name = Path(t.get("output") or t["file"]).name
             source_path = Path(os.path.abspath(t["directory"]))
-            name = path.name
-            args = t["arguments"]
+            args = t["arguments"] if "arguments" in t else shlex.split(t["command"])
             tmp = Target(name, os.path.join(self.__build_path, name), args,
                          self.build, self.run,
                          source_path=source_path)
@@ -91,13 +91,9 @@ class CompileCommands(Builder):
         cmd = target.build_commands()
 
         logging.debug(cmd)
-        with Popen(cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT,
-                   close_fds=True, cwd=tmp_build_path) as p:
-            p.wait()
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = clean_lines(data)
-            if p.returncode != 0:
-                logging.error("could not build %s %s", cmd, data)
-                return False
-            return True
+        rc, data = run_cmd(cmd, cwd=tmp_build_path)
+        if rc != 0:
+            logging.error("could not build %s %s", cmd, data)
+            return False
+        target.is_build()
+        return True

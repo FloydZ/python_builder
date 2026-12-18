@@ -4,14 +4,13 @@ import logging
 import tempfile
 import re
 import os
+import json
 from subprocess import Popen, PIPE, STDOUT
 from pathlib import Path
-from typing import Union
 
-from .parse_cmake import parsing
 from .make import Make
-from .common import Target, Builder, check_if_file_or_path_containing, inject_env, clean_lines
-from .parse_cmake import parsing
+from .common import (Target, Builder, check_if_file_or_path_containing, inject_env,
+                     clean_lines, run_cmd)
 
 
 class CMake(Builder):
@@ -20,8 +19,8 @@ class CMake(Builder):
     """
     CMD = "cmake"
 
-    def __init__(self, cmake_file: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, cmake_file: str | Path,
+                 build_path: str | Path = "",
                  cmake_bin: str = "",
                  nr_threads: int = 1):
         """
@@ -41,8 +40,7 @@ class CMake(Builder):
         self.__error = False
 
         self.make = Make.CMD
-        if cmake_bin:
-            CMake.CMD = cmake_bin
+        self.cmake = cmake_bin or CMake.CMD
 
         cmake_file = check_if_file_or_path_containing(cmake_file, "CMakeLists.txt")
         if not cmake_file:
@@ -57,42 +55,55 @@ class CMake(Builder):
         self.__path: Path = self.__cmakefile.parent
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         # build path
         if build_path:
             self.__build_path: Path = build_path if isinstance(build_path, Path)\
                 else Path(build_path)
         else:
-            t = tempfile.gettempdir()
-            self.__build_path = Path(t)
+            # a fresh directory: CMake refuses to reuse a build dir whose
+            # CMakeCache.txt was generated from a different source tree
+            self.__build_path = Path(tempfile.mkdtemp(prefix="cmake-build-"))
 
-        with open(cmake_file, "r", encoding="utf-8") as f:
-            cmake_data = f.read()
-
-        self.__internal_cmakefile = parsing.parse(cmake_data)
-        for bla in self.__internal_cmakefile:
-            try:
-                if bla.name in ("add_library", "add_executable"):
-                    name = bla.body[0].contents
-                    t = Target(name, os.path.join(self.__build_path, name), [],
-                               self.build, self.run)
-                    self._targets.append(t)
-            except (AttributeError, IndexError, TypeError) as e:
-                self.__error = True
-                logging.error("could not parse %s %s", cmake_file, e)
-                return
+        # ask CMake (>= 3.14) to describe all targets via its File API, see
+        # https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html
+        api = self.__build_path / ".cmake" / "api" / "v1"
+        (api / "query").mkdir(parents=True, exist_ok=True)
+        (api / "query" / "codemodel-v2").touch()
 
         # generate the cmake project
-        cmd = [CMake.CMD, '-S', self.__path, "-B", self.__build_path]
+        cmd = [self.cmake, '-S', self.__path, "-B", self.__build_path]
         logging.debug(cmd)
-        with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True) as p:
-            p.wait()
-            if p.returncode != 0:
-                self.__error = True
-                assert p.stdout
-                logging.error("couldn't create the cmake project: %s", p.stdout.read())
-                return
+        rc, data = run_cmd(cmd)
+        if rc != 0:
+            self.__error = True
+            logging.error("couldn't create the cmake project: %s", data)
+            return
+
+        for name, artifact in CMake.__read_codemodel(api / "reply"):
+            self._targets.append(Target(name, self.__build_path / artifact, [],
+                                        self.build, self.run))
+
+    @staticmethod
+    def __read_codemodel(reply: Path) -> list[tuple[str, str]]:
+        """
+        :param reply: the File API reply directory
+        :return [(target name, artifact path relative to the build dir)]
+        """
+        def load(name: str | Path) -> dict:
+            with open(reply / name, encoding="utf-8") as f:
+                return json.load(f)
+
+        index = load(max(reply.glob("index-*.json")))
+        model = load(index["reply"]["codemodel-v2"]["jsonFile"])
+        ret = []
+        for t in model["configurations"][0]["targets"]:
+            info = load(t["jsonFile"])
+            # skip custom targets (UTILITY) and header-only INTERFACE libraries
+            if "artifacts" in info:
+                ret.append((t["name"], info["artifacts"][0]["path"]))
+        return ret
 
     def available(self) -> bool:
         """
@@ -100,7 +111,7 @@ class CMake(Builder):
         NOTE: this function will check whether the given command in the constructor
         is available or not.
         """
-        cmd = [CMake.CMD, '--version']
+        cmd = [self.cmake, '--version']
         logging.debug(cmd)
         with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True) as p:
             p.wait()
@@ -117,26 +128,27 @@ class CMake(Builder):
         if self.__error:
             return False
 
-        cmd = [CMake.CMD, '--build', self.__build_path, '--parallel', self.__nr_threads]
+        cmd = [self.cmake, '--build', self.__build_path, '--parallel', self._jobs(),
+               '--target', target.name()]
 
-        # set flags
+        # CMake reads CFLAGS/CXXFLAGS only when the cache is first created,
+        # so pass the flags explicitly by re-configuring the project.
         env = os.environ.copy()
         inject_env(env, "CFLAGS", add_flags, flags)
         inject_env(env, "CXXFLAGS", add_flags, flags)
+        configure = [self.cmake, "-S", self.__path, "-B", self.__build_path,
+                     f"-DCMAKE_C_FLAGS={env.get('CFLAGS', '')}",
+                     f"-DCMAKE_CXX_FLAGS={env.get('CXXFLAGS', '')}"]
+        rc, data = run_cmd(configure)
+        if rc != 0:
+            logging.error("couldn't configure the cmake project: %s", data)
+            return False
 
         logging.debug(cmd)
-        with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True, env=env) as p:
-            p.wait()
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = [str(a).replace("b'", "")
-                    .replace("\\n'", "")
-                    .lstrip() for a in data]
-
-            print(data)
-            if p.returncode != 0:
-                logging.error("couldnt build project: %s", data)
-                return False
+        rc, data = run_cmd(cmd)
+        if rc != 0:
+            logging.error("couldnt build project: %s", data)
+            return False
 
         target.is_build()
         return True
@@ -145,7 +157,7 @@ class CMake(Builder):
         """
             returns the version of the installed/given `cmake`
         """
-        cmd = [CMake.CMD, "--version"]
+        cmd = [self.cmake, "--version"]
         with Popen(cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as p:
             p.wait()
 
@@ -153,7 +165,7 @@ class CMake(Builder):
             data = p.stdout.readlines()
             data = clean_lines(data)
             if p.returncode != 0:
-                logging.error(cmd, "not available: %s", data)
+                logging.error("%s not available: %s", cmd, data)
                 return None
 
             assert len(data) > 1

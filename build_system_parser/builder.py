@@ -2,47 +2,39 @@
 """main class"""
 
 import os
-from typing import Union
 from pathlib import Path
 
 from .common import Builder
 from . import Bazel, Cargo, CMake, CompileCommands, Make, Ninja
 
 
-def find_build_system(f: Union[str, Path]) -> Union[Builder, None]:
+def find_build_system(f: str | Path) -> Builder | None:
     """
     Simply finds a build system in the given path or file
     :param f: can be a path
     """
 
-    def check_file(f: Path):
-        """helper function"""
-        name = f.name
-        if name == "Makefile":
-            return Make(name)
-        if name == "CMakeLists.txt":
-            return CMake(name)
-        if name == "Cargo.toml":
-            return Cargo(name)
-        if name == "compile_commands.json":
-            return CompileCommands(name)
-        if name == "build.ninja":
-            return Ninja(name)
-        if name in ["MODULE.bazel", "BUILD"]:
-            return Bazel(name)
-        return None
+    # checked in this order when `f` is a directory
+    known = {
+        "build.ninja": Ninja,
+        "compile_commands.json": CompileCommands,
+        "Cargo.toml": Cargo,
+        "CMakeLists.txt": CMake,
+        "GNUmakefile": Make,
+        "makefile": Make,
+        "Makefile": Make,
+        "MODULE.bazel": lambda p: Bazel(p.parent),
+        "WORKSPACE": lambda p: Bazel(p.parent),
+    }
 
     f = Path(os.path.abspath(f))
-    assert isinstance(f, Path)
+    if f.is_file():
+        builder = known.get(f.name)
+        return builder(f) if builder else None
 
-    if os.path.isfile(f):
-        return check_file(f)
-
-    if os.path.isdir(f):
-        for file in os.listdir(str(f)):
-            filename = Path(os.fsdecode(file))
-            t = check_file(filename)
-            if t:
-                return t
+    if f.is_dir():
+        for name, builder in known.items():
+            if (f / name).is_file():
+                return builder(f / name)
 
     return None

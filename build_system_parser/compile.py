@@ -3,7 +3,6 @@
 import logging
 import os.path
 from subprocess import Popen, PIPE, STDOUT
-from typing import Union
 import re
 import tempfile
 from pathlib import Path
@@ -16,8 +15,8 @@ class Compile(Builder):
     """
     CMD = "cc"
 
-    def __init__(self, source_file: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, source_file: str | Path,
+                 build_path: str | Path = "",
                  compile_cmd: str = "cc",
                  nr_threads: int = 1):
         """
@@ -32,12 +31,10 @@ class Compile(Builder):
             0 = all available
         """
         super().__init__()
-        self.compile = Compile.CMD
-        if compile_cmd:
-            Compile.CMD = compile_cmd
+        self.compile = compile_cmd or Compile.CMD
         
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         # that's the full path to the source_file
         self.__source_file = Path(os.path.abspath(source_file))
@@ -64,7 +61,7 @@ class Compile(Builder):
         NOTE: this function will check whether the given command in the constructor
         is available. 
         """
-        cmd = [Compile.CMD, '--version']
+        cmd = [self.compile, '--version']
         logging.debug(cmd)
         with  Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True) as p:
             p.wait()
@@ -94,18 +91,18 @@ class Compile(Builder):
 
         return True
 
-    def __version__(self) -> Union[str, None]:
+    def __version__(self) -> str | None:
         """
             returns the version of the installed/given `cmake`
         """
-        cmd = [Compile.CMD, "--version"]
+        cmd = [self.compile, "--version"]
         with Popen(cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as p:
             p.wait()
             assert p.stdout
             data = p.stdout.readlines()
             data = clean_lines(data)
             if p.returncode != 0:
-                logging.error(cmd, "not available: {0}".format("\n".join(data)))
+                logging.error("%s not available: %s", cmd, data)
                 return None
 
             assert len(data) > 1

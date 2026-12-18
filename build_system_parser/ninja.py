@@ -3,13 +3,11 @@
 import logging
 import os.path
 from subprocess import Popen, PIPE, STDOUT
-from typing import Union, List
 import re
 import tempfile
 from pathlib import Path
 
-from .common import (Target, Builder, check_if_file_or_path_containing,
-                    clean_lines, inject_env, run_cmd, run_file)
+from .common import Target, Builder, check_if_file_or_path_containing, run_cmd, run_file
 
 
 class Ninja(Builder):
@@ -18,8 +16,8 @@ class Ninja(Builder):
     """
     CMD = "ninja"
 
-    def __init__(self, ninjafile: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, ninjafile: str | Path,
+                 build_path: str | Path = "",
                  ninja_cmd: str = "",
                  nr_threads: int = 1):
         """
@@ -35,7 +33,7 @@ class Ninja(Builder):
         self._error = False
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         self.ninja = Ninja.CMD
         if ninja_cmd:
@@ -65,7 +63,7 @@ class Ninja(Builder):
             t = tempfile.gettempdir()
             self.__build_path = Path(t)
 
-        command1 = [self.ninja, self.path, "-t", "targets", "all"]
+        command1 = [self.ninja, "-f", self.ninjafile_name, "-t", "targets", "all"]
         b, data = run_cmd(command1, cwd=self.path)
         assert b == 0
 
@@ -77,7 +75,9 @@ class Ninja(Builder):
             name, type_ = line.split(':', 1)
             name = name.strip()
             type_ = type_.strip()
-            if type_ == "link":
+            # rule names are arbitrary: `link` (handwritten),
+            # `C_EXECUTABLE_LINKER__foo_` (CMake), `c_LINKER` (Meson), ...
+            if "link" in type_.lower().replace("symlink", ""):
                 tmp = Target(name, os.path.join(self.__build_path, name), [],
                          build_function=self.build, run_function=self.run)
                 self._targets.append(tmp)
@@ -111,15 +111,16 @@ class Ninja(Builder):
         # Note: The add_flags and flags parameters are defined for API compatibility
         # but are not currently used in this implementation
             
-        cmd = [Ninja.CMD, "-j", self.__nr_threads, target.name()]
-        b, _ = run_cmd(cmd, cwd=self.path)
+        cmd = [self.ninja, "-f", self.ninjafile_name, "-j", self._jobs(), target.name()]
+        b, data = run_cmd(cmd, cwd=self.path)
         if b != 0:
-            return b
+            logging.error("ninja build failed %d: %s", b, data)
+            return False
 
         target.is_build()
         return True
 
-    def run(self, target: Target) -> List[str]:
+    def run(self, target: Target) -> list[str]:
         """ runs the target """
         # TODO the build path seems to be arbitrary
         _, r = run_file(self.path / target.name(), cwd=self.path)
@@ -129,7 +130,7 @@ class Ninja(Builder):
         """
             returns the version of the installed/given `cmake`
         """
-        cmd = [Ninja.CMD, "--version"]
+        cmd = [self.ninja, "--version"]
         b, data = run_cmd(cmd)
         if b != 0:
             return None

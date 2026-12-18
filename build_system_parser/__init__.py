@@ -13,6 +13,8 @@ from .make import Make
 from .ninja import Ninja
 from .builder import find_build_system
 
+__all__ = ["Bazel", "Cargo", "CMake", "Compile", "CompileCommands", "Make", "Ninja",
+           "find_build_system", "main"]
 
 builders = [
     'bazel', 'make', 'cmake', 'ninja', 'cargo', 'compile_commands', 'compile'
@@ -50,12 +52,14 @@ def main():
 
     try:
         builder = builder_class(args.path)
-        available_targets = builder.targets()
-        if args.target not in available_targets:
-            print(f"Target '{args.target}' not found in available targets: {available_targets}")
-            sys.exit(1)
         target = builder.target(args.target)
-        builder.build(target)
+        if target is None:
+            names = [t.name() for t in builder.targets()]
+            print(f"Target '{args.target}' not found in available targets: {names}")
+            sys.exit(1)
+        if not builder.build(target):
+            print(f"Failed to build target '{args.target}' using {args.builder}.")
+            sys.exit(1)
         print(f"Successfully built target '{args.target}' using {args.builder}.")
     except FileNotFoundError as e:
         print(f"Build file not found: {e}")

@@ -3,16 +3,45 @@
 import logging
 import os.path
 from subprocess import Popen, PIPE, STDOUT
-from typing import Union
 from os import listdir
 from os.path import isfile, join
 import re
 import tempfile
 from pathlib import Path
 
-from .pymake._pymake import parse_makefile_aliases
 from .common import (Target, Builder, check_if_file_or_path_containing,
-                     clean_lines, inject_env, run_cmd)
+                     inject_env, run_cmd)
+
+
+# a rule line in the output of `make -p`, e.g. `all: foo.o bar.o`
+_RE_RULE = re.compile(r"^([^\s#%.:=][^\s:=%]*)\s*::?(?!=)")
+
+
+def _parse_database(lines: list[str]) -> dict[str, list[str]]:
+    """
+    extracts the explicit targets and their recipes from the output of
+    `make -p`, the same technique the bash completion for make uses.
+    :return {target name: list of (unexpanded) recipe lines}
+    """
+    targets: dict[str, list[str]] = {}
+    current, not_a_target = None, False
+    for line in lines:
+        if line.startswith("# Not a target:"):
+            not_a_target = True
+            continue
+        if ": *** " in line:
+            # make's own diagnostics, e.g. `make: *** No rule to make target`
+            continue
+        match = _RE_RULE.match(line)
+        if match and not not_a_target:
+            current = targets.setdefault(match.group(1), [])
+        elif not line.strip():
+            current = None
+        elif current is not None and not line.startswith("#"):
+            # NOTE: inside a rule block every non-comment line is a recipe
+            current.append(line.strip())
+        not_a_target = False
+    return targets
 
 
 class Make(Builder):
@@ -21,8 +50,8 @@ class Make(Builder):
     """
     CMD = "make"
 
-    def __init__(self, makefile: Union[str, Path],
-                 build_path: Union[str, Path] = "",
+    def __init__(self, makefile: str | Path,
+                 build_path: str | Path = "",
                  make_cmd: str = "make",
                  nr_threads: int = 1):
         """
@@ -38,12 +67,10 @@ class Make(Builder):
             0 = all available
         """
         super().__init__()
-        self.make = Make.CMD
-        if make_cmd:
-            Make.CMD = make_cmd
+        self.make = make_cmd or Make.CMD
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         makefile = check_if_file_or_path_containing(makefile, "Makefile")
         if not makefile:
@@ -67,10 +94,11 @@ class Make(Builder):
             t = tempfile.gettempdir()
             self.__build_path = Path(t)
 
-        # __commands contains all targets
-        # while __default_command contains the name of the Target
-        # which is build if only `make` is typed into the console
-        self.__commands, self.__default_command = parse_makefile_aliases(self.__makefile)
+        # let make itself parse the Makefile (includes, variables, conditionals)
+        # -q: build nothing, -R/-r: ignore builtin variables/rules
+        cmd = [self.make, "-pRrq", "--no-print-directory", "-f", self.__makefile, "-C", self.__path, ":"]
+        _, data = run_cmd(cmd)
+        self.__commands = _parse_database(data)
 
         for k, v in self.__commands.items():
             # TODO __path is not always correct, why not?
@@ -100,19 +128,6 @@ class Make(Builder):
         if self._error:
             return False
 
-        command1 = [self.make, "clean"] if self.__makefile == "" else \
-                    [self.make, "-f", self.__makefile_name, "clean"]
-
-        # first clear the target
-        logging.debug(command1)
-        with Popen(command1, stdout=PIPE, stderr=STDOUT,
-                   cwd=self.__build_path) as p:
-            p.wait()
-            assert p.stdout
-            if p.returncode != 0:
-                # this is not a catastrophic failure
-                logging.warning("make clean %d: %s", p.returncode, p.stdout.read())
-
         # add CFLAGS/CXXFLAGS to the env
         # NOTE: this only works if `${CFLAGS}/${CXXFLAGS}` is part of the
         #   build command
@@ -122,11 +137,7 @@ class Make(Builder):
         inject_env(env, "CFLAGS", add_flags, flags)
         inject_env(env, "CXXFLAGS", add_flags, flags)
 
-        command2 = [self.make, target.name(), "-B", "-j", self.__nr_threads]
-
-        # add threads
-        command2.append("-j")
-        command2.append(str(self._threads))
+        command2 = [self.make, target.name(), "-B", "-j", self._jobs()]
 
         # add the path to the makefile
         command2.append("-f")
@@ -137,17 +148,10 @@ class Make(Builder):
         command2.append(self.__path)
 
         logging.debug(command2)
-        with Popen(command2, stdin=PIPE, stdout=PIPE, stderr=STDOUT,
-                   close_fds=True, cwd=self.__build_path, env=env) as p:
-            p.wait()
-
-            # return the output of the make command only a little bit more nicer
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = clean_lines(data)
-            if p.returncode != 0:
-                logging.error("ERROR Build %d: %s", p.returncode, data)
-                return False
+        rc, data = run_cmd(command2, cwd=self.__build_path, env=env)
+        if rc != 0:
+            logging.error("ERROR Build %d: %s", rc, data)
+            return False
 
         target.is_build()
         return True
@@ -167,7 +171,7 @@ class Make(Builder):
                 return False
             return True
 
-    def __version__(self) -> Union[str, None]:
+    def __version__(self) -> str | None:
         """
             returns the version of the installed/given `cmake`
         """
@@ -186,7 +190,7 @@ class Make(Builder):
         return "make runner"
 
 
-def is_makefile_in_dir(path: str) -> Union[None, Make]:
+def is_makefile_in_dir(path: str) -> None | Make:
     """
     returns true if in the given directory `path` contains a VALID
     Makefile or not.

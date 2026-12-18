@@ -6,11 +6,15 @@ import re
 import json
 import os.path
 from subprocess import Popen, PIPE, STDOUT
-from typing import Union, List
 from os.path import join
 from pathlib import Path
 
 from .common import Target, Builder, check_if_file_or_path_containing, inject_env, run_cmd
+
+
+# cargo cli flag selecting a target of the given kind, the remaining
+# library kinds (lib, rlib, dylib, cdylib, staticlib, proc-macro) map to --lib
+_KIND_FLAGS = {"bin": "--bin", "example": "--example", "test": "--test", "bench": "--bench"}
 
 
 class Cargo(Builder):
@@ -22,8 +26,8 @@ class Cargo(Builder):
 
     def __init__(
         self,
-        file: Union[str, Path],
-        build_path: Union[str, Path] = "",
+        file: str | Path,
+        build_path: str | Path = "",
         cargo_cmd: str = "cargo",
         nr_threads: int = 1
     ):
@@ -40,11 +44,10 @@ class Cargo(Builder):
             0 = all available
         """
         super().__init__()
-        if cargo_cmd:
-            Cargo.CMD = cargo_cmd
+        self.cargo = cargo_cmd or Cargo.CMD
 
         assert(nr_threads >= 0)
-        self.__nr_threads: str = "" if nr_threads == 0 else str(nr_threads)
+        self.threads(nr_threads)
 
         file_ = check_if_file_or_path_containing(file, "Cargo.toml")
         if not file_:
@@ -70,14 +73,19 @@ class Cargo(Builder):
         for package in self.__metadata["packages"]:
             targets = package["targets"]
             for t in targets:
+                if t["kind"][0] == "custom-build":
+                    continue  # build.rs, not buildable on its own
                 # TODO build path not available?
                 target = Target(
                     t["name"],
-                    join(self.__build_path, "/release/" + t["name"]),
+                    # NOTE: build() uses the default `debug` profile
+                    join(self.__build_path, "debug",
+                         "examples" if t["kind"][0] == "example" else "", t["name"]),
                     [],
                     build_function=self.build,
                     run_function=self.run,
                     kind=t["kind"][0],
+                    package=package["name"],
                 )
                 self._targets.append(target)
 
@@ -101,33 +109,36 @@ class Cargo(Builder):
 
         kind = target.kind
         assert isinstance(kind, str)
-        cmd = [Cargo.CMD, "build", "--jobs", self.__nr_threads, "--" + kind, target.name()]
+        cmd = [self.cargo, "build", "--jobs", self._jobs()] + self.__select(target)
         logging.debug(cmd)
-        with Popen(
-            cmd, stdin=PIPE, stdout=PIPE, stderr=STDOUT, close_fds=True, cwd=self.__path
-        ) as p:
-            p.wait()
+        rc, data = run_cmd(cmd, cwd=self.__path, env=env)
+        if rc != 0:
+            logging.error("ERROR Build %d: %s", rc, data)
+            return False
 
-            # return the output of the make command only a little bit nicer
-            assert p.stdout
-            data = p.stdout.readlines()
-            data = [str(a).replace("b'", "").replace("\\n'", "").lstrip() for a in data]
-            if p.returncode != 0:
-                logging.error("ERROR Build %d: %s", p.returncode, data)
-                return False
-
-            # TODO copy back
-            target.is_build()
+        # TODO copy back
+        target.is_build()
         return True
 
-    def run(self, target: Target) -> List[str]:
+    def run(self, target: Target) -> list[str]:
         """
         runs the target
         """
-        run_or_build = "run" if target.kind != "bench" else "bench"
-        cmd = [Cargo.CMD, run_or_build, target.name()]
+        subcommand = {"bench": "bench", "test": "test"}.get(target.kind, "run")
+        if target.kind not in _KIND_FLAGS:
+            logging.error("cannot run the library target %s", target.name())
+            return []
+        cmd = [self.cargo, subcommand] + self.__select(target)
         _, r = run_cmd(cmd, cwd=self.__path)
         return r
+
+    @staticmethod
+    def __select(target: Target) -> list[str]:
+        """ cargo cli arguments selecting exactly `target` """
+        if target.kind in _KIND_FLAGS:
+            return ["-p", target.package, _KIND_FLAGS[target.kind], target.name()]
+        # `--lib` takes no name: there is at most one library per package
+        return ["-p", target.package, "--lib"]
 
     def available(self) -> bool:
         """
@@ -135,7 +146,7 @@ class Cargo(Builder):
         NOTE: this function will check whether the given command in the constructor
         is available.
         """
-        cmd = [Cargo.CMD, "--version"]
+        cmd = [self.cargo, "--version"]
         logging.debug(cmd)
         with Popen(cmd, stdout=PIPE, stderr=STDOUT, universal_newlines=True) as p:
             p.wait()
@@ -144,9 +155,9 @@ class Cargo(Builder):
                 return False
         return True
 
-    def __version__(self) -> Union[str, None]:
+    def __version__(self) -> str | None:
         """returns the version of the installed/given `cargo`"""
-        cmd = [Cargo.CMD, "--version"]
+        cmd = [self.cargo, "--version"]
         b, data = run_cmd(cmd)
         if b != 0:
             return None
@@ -233,7 +244,7 @@ class Cargo(Builder):
             "metadata": null
         }
         """
-        cmd = [Cargo.CMD, "metadata", "--format-version=1", "--no-deps"]
+        cmd = [self.cargo, "metadata", "--format-version=1", "--no-deps"]
         b, data = run_cmd(cmd, cwd=self.__path)
         assert b == 0
         assert len(data) == 1
