@@ -14,8 +14,9 @@ replaced compiler flags, and run them.
 - One module per builder: `make.py`, `cmake.py`, `ninja.py`, `cargo.py`,
   `bazel.py`, `compile_commands.py`, `meson.py`, `autotools.py`; `compile.py`
   compiles a single source file.
-- `builder.py`: `find_build_system(path)` detects the build system of a file
-  or directory.
+- `builder.py`: `find_build_system(path, max_depth=0)` detects the build
+  system of a file or directory; `find_build_files(path)` lists the build
+  files in subdirectories without running anything.
 - `__init__.py`: re-exports plus the CLI `main()`. `cli.py` is the
   `build_system_parser` entry point.
 
@@ -74,10 +75,14 @@ pytest            # configured in pyproject.toml, run from the repo root
   bazel's own Python tests. `norecursedirs` excludes them.
 - `test/regressions.py` holds one test per bug found against real projects.
   Add to it when fixing a bug.
-- The toolchain (gcc, make, cmake, ninja, cargo, bazel 7) comes from
-  `shell.nix`, as does `bazel8` (Bazel 8) for `test/bazel8.py`, which is
-  skipped without it. Bazel 8 tests set `TEST_TMPDIR`, so the server exits
-  after 15s idle instead of running on for hours.
+- The toolchain (gcc, make, cmake, ninja, cargo, meson, autotools, bazel 7)
+  comes from `shell.nix`, as does `bazel8` (Bazel 8) for `test/bazel8.py`,
+  which is skipped without it. The CI's `bazel` is bazelisk, i.e. the newest
+  Bazel (deliberately unpinned); its `bazel8` runs bazelisk with 8.x.
+- Bazel fixtures must `load()` their C++ rules from `rules_cc`: since Bazel 9
+  the native `cc_binary` etc. are gone.
+- `test/conftest.py` sets `TEST_TMPDIR` for every test: bazel then keeps its
+  output root there and the server exits after 15s idle instead of 3h.
 
 ## Validating against real projects
 
@@ -91,8 +96,11 @@ These worked well as targets:
   `cmake -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`.
 - Cargo: sharkdp/hexyl (lib + bin + example + test), BurntSushi/ripgrep
   (workspace)
-- Bazel: bazelbuild/examples `cpp-tutorial/*`. Several other examples pin
-  Bazel 9 through `.bazelversion` and will not run with the nix Bazel 7.
+- Bazel: bazelbuild/examples `cpp-tutorial/*`; with Bazel 8 also
+  abseil-cpp, googletest, benchmark, tcmalloc. Many projects pin a newer
+  Bazel through `.bazelversion`, which the nix Bazel 7 refuses to run.
+- Meson: benhoyt/inih, harfbuzz. Autotools: htop, sqlite, libffi, TinyCC
+  (handwritten `configure`).
 
 ## Known gotchas / open issues
 
@@ -110,6 +118,11 @@ These worked well as targets:
   Bazel runs `bazel clean` (no per-target clean exists). `make -B` is
   inherited by recursive makes through `MAKEFLAGS` and breaks some projects
   (redis, fd, cJSON's `ln -s`); use `rebuild=False` for those.
+- macOS file systems are case-insensitive: `(d / "makefile").is_file()` is
+  true for `Makefile`. Compare against the real names (`iterdir()`).
+- Stale `bazel-*` symlinks (from another output root or bazel version) are
+  not skipped by `//...`; the query uses `--keep_going` and drops targets
+  below top-level symlinks.
 - CMake's default build dir is a fresh `mkdtemp` per instance. Pass
   `build_path` to reuse one.
 - `ripgrep` metadata includes many workspace members. Cargo builds pass

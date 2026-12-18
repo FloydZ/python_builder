@@ -2,6 +2,7 @@
 """ regression tests for bugs found by running against real-world projects """
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -119,3 +120,28 @@ def test_is_makefile_in_dir():
     """ the path was built as `path + "Makefile"`, without a separator """
     from build_system_parser.make import is_makefile_in_dir
     assert isinstance(is_makefile_in_dir(str(TEST_DIR / "make")), Make)
+
+
+def test_bazel_version_with_notice(tmp_path, monkeypatch):
+    """ with TEST_TMPDIR set bazel prints a notice on stderr, which broke the
+    `exactly one line` assertion in __version__ """
+    from build_system_parser import Bazel
+    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "bazel-root"))
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "MODULE.bazel").write_text("")
+    assert Bazel(tmp_path / "ws").__version__().count(".") == 2
+
+
+def test_bazel_stale_convenience_symlinks(tmp_path, monkeypatch):
+    """ `bazel-*` symlinks into another output root are not skipped by `//...`
+    and broke the target discovery """
+    from build_system_parser import Bazel
+    shutil.copytree(TEST_DIR / "bazel" / "stage1", tmp_path / "ws",
+                    ignore=shutil.ignore_patterns("bazel-*"))
+    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "root1"))
+    b = Bazel(tmp_path / "ws")
+    assert b.build(b.target("hello-world"))  # creates the bazel-* symlinks
+    # another output root (e.g. another bazel version): the symlinks are stale
+    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "root2"))
+    b = Bazel(tmp_path / "ws")
+    assert [t.build_commands()[0] for t in b.targets()] == ["//main:hello-world"]

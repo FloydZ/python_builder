@@ -8,8 +8,7 @@ from build_system_parser import Bazel, CMake, CompileCommands, Make, Meson
 TEST_DIR = Path(__file__).parent.absolute()
 
 
-def test_kinds(tmp_path, monkeypatch):
-    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "bazel-root"))  # see bazel8.py
+def test_kinds(tmp_path):
     assert CMake(TEST_DIR / "cmake", build_path=tmp_path / "c").target("simple").kind \
         == "executable"
     meson = Meson(TEST_DIR / "meson", build_path=tmp_path / "m")

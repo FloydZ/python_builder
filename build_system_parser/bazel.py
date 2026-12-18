@@ -62,15 +62,23 @@ class Bazel(Builder):
         # let bazel evaluate the BUILD/BUILD.bazel files (macros, globs, ...)
         # and return labels like `//main:hello-world`, `//:root-target`
         kinds = "|".join(self.__all_choices)
-        cmd = [self.bazel, "query", "--noshow_progress",
+        cmd = [self.bazel, "query", "--noshow_progress", "--keep_going",
                f'kind("^({kinds}) rule$", //...)', "--output=label_kind"]
         rc, data = self._run(cmd, cwd=self.__bazel_path, merge_stderr=False)
-        if rc != 0:
+        # 3: partial result, some packages could not be loaded. E.g. stale
+        # `bazel-*` symlinks (from another output root or bazel version) are
+        # not recognized as such, so `//...` descends into them.
+        if rc not in (0, 3):
             self._error = True
             logging.error("bazel query failed: %s", data)
             return
-        # lines like `cc_binary rule //main:hello-world`
+        if rc == 3:
+            logging.warning("bazel query: some packages failed to load: %s", data)
+        # lines like `cc_binary rule //main:hello-world`, without the targets
+        # below the top-level symlinks, which are bazel's output directories
         found = [line.split() for line in data if " rule //" in line]
+        found = [(kind, r, label) for kind, r, label in found
+                 if not (Path(self.__bazel_path) / re.split("[/:]", label[2:])[0]).is_symlink()]
         self._targets = [Target(label.split(":")[-1], self.__build_path,
                                 [label], self.build, self.run, kind=kind)
                          for kind, _, label in found]
@@ -137,15 +145,12 @@ class Bazel(Builder):
     def __version__(self):
         """ returns the version of the installed/given `bazel` """
         cmd = [self.bazel, "--version"]
-        b, data = self._run(cmd)
+        # stdout only: bazel may print notices on stderr (e.g. with TEST_TMPDIR)
+        b, data = self._run(cmd, merge_stderr=False)
         if b != 0:
             return None
-
-        assert len(data) == 1
-        data = data[0]
-        ver = re.findall(r'\d.\d+.\d', data)
-        assert len(ver) == 1
-        return ver[0]
+        ver = re.findall(r"\d+\.\d+\.\d+", "".join(data))
+        return ver[0] if ver else None
 
     def __str__(self):
         """ print only the name """

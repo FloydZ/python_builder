@@ -54,9 +54,8 @@ def test_compile_commands(tmp_path):
     assert (tmp_path / "m.o").exists()
 
 
-def test_bazel(tmp_path, monkeypatch):
+def test_bazel(tmp_path):
     """ the toolchain's default compile flags contain -Wall """
-    monkeypatch.setenv("TEST_TMPDIR", str(tmp_path / "bazel-root"))  # see bazel8.py
     ws = tmp_path / "ws"
     ws.mkdir()
     # since Bazel 9 the C++ rules must be loaded from rules_cc

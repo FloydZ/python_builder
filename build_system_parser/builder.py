@@ -52,8 +52,11 @@ def find_build_files(path: str | Path, max_depth: int = 2) -> list[Path]:
     for depth in range(max_depth + 1):
         below = []
         for d in sorted(level):
+            # compare with the real names: on case-insensitive file systems
+            # (macOS) `(d / "makefile").is_file()` is also true for `Makefile`
+            names = {e.name for e in d.iterdir()}
             for name in KNOWN:
-                if (d / name).is_file():
+                if name in names and (d / name).is_file():
                     found.append(d / name)
                     break
             if depth < max_depth:
