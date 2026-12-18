@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """ wrapper around `cmake`"""
-import logging
-import tempfile
-import re
-import os
 import json
-from subprocess import Popen, PIPE, STDOUT
+import logging
+import os
+import re
+import tempfile
 from pathlib import Path
+from subprocess import PIPE, STDOUT, Popen
 
-from .common import (Target, Builder, check_if_file_or_path_containing, inject_env,
-                     clean_lines, run_cmd)
+from .common import Builder, Target, check_if_file_or_path_containing, clean_lines, inject_env
 
 
 class CMake(Builder):
@@ -73,21 +72,21 @@ class CMake(Builder):
         # generate the cmake project
         cmd = [self.cmake, '-S', self.__path, "-B", self.__build_path]
         logging.debug(cmd)
-        rc, data = run_cmd(cmd)
+        rc, data = self._run(cmd)
         if rc != 0:
             self._error = True
             logging.error("couldn't create the cmake project: %s", data)
             return
 
-        for name, artifact in CMake.__read_codemodel(api / "reply"):
+        for name, artifact, kind in CMake.__read_codemodel(api / "reply"):
             self._targets.append(Target(name, self.__build_path / artifact, [],
-                                        self.build, self.run))
+                                        self.build, self.run, kind=kind))
 
     @staticmethod
-    def __read_codemodel(reply: Path) -> list[tuple[str, str]]:
+    def __read_codemodel(reply: Path) -> list[tuple[str, str, str]]:
         """
         :param reply: the File API reply directory
-        :return [(target name, artifact path relative to the build dir)]
+        :return [(target name, artifact path relative to the build dir, type)]
         """
         def load(name: str | Path) -> dict:
             with open(reply / name, encoding="utf-8") as f:
@@ -100,7 +99,7 @@ class CMake(Builder):
             info = load(t["jsonFile"])
             # skip custom targets (UTILITY) and header-only INTERFACE libraries
             if "artifacts" in info:
-                ret.append((t["name"], info["artifacts"][0]["path"]))
+                ret.append((t["name"], info["artifacts"][0]["path"], info["type"].lower()))
         return ret
 
     def available(self) -> bool:
@@ -141,13 +140,13 @@ class CMake(Builder):
         configure = [self.cmake, "-S", self.__path, "-B", self.__build_path,
                      f"-DCMAKE_C_FLAGS={env.get('CFLAGS', '')}",
                      f"-DCMAKE_CXX_FLAGS={env.get('CXXFLAGS', '')}"]
-        rc, data = run_cmd(configure)
+        rc, data = self._run(configure)
         if rc != 0:
             logging.error("couldn't configure the cmake project: %s", data)
             return False
 
         logging.debug(cmd)
-        rc, data = run_cmd(cmd)
+        rc, data = self._run(cmd)
         if rc != 0:
             logging.error("couldnt build project: %s", data)
             return False

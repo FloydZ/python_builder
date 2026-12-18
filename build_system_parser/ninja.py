@@ -2,13 +2,12 @@
 """ wrapper around ninja """
 import logging
 import os.path
-from subprocess import Popen, PIPE, STDOUT
 import re
 import tempfile
 from pathlib import Path
+from subprocess import PIPE, STDOUT, Popen
 
-from .common import Target, Builder, check_if_file_or_path_containing, run_cmd, run_file
-
+from .common import Builder, Target, check_if_file_or_path_containing, run_file
 
 # `$FLAGS` (CMake), `$cflags`, `${cxxflags}`, ... in a rule's command
 _RE_FLAGS_VAR = re.compile(r"\$\{?\w*flags\}?", re.IGNORECASE)
@@ -71,7 +70,7 @@ class Ninja(Builder):
             self.__build_path = Path(t)
 
         command1 = [self.ninja, "-f", self.ninjafile_name, "-t", "targets", "all"]
-        b, data = run_cmd(command1, cwd=self.path)
+        b, data = self._run(command1, cwd=self.path, merge_stderr=False)
         assert b == 0
 
         for line in data:
@@ -94,7 +93,7 @@ class Ninja(Builder):
         return a boolean value depending on `ninja` is available on the machine or not.
 
         NOTE: this function will check weather the given command in the constructor
-        is available. 
+        is available.
         """
         cmd = [self.ninja, '--version']
         logging.debug(cmd)
@@ -118,7 +117,7 @@ class Ninja(Builder):
         """
         if self._error:
             return False
-            
+
         manifest, copies = self.ninjafile_name, []
         try:
             if add_flags or flags:
@@ -126,9 +125,9 @@ class Ninja(Builder):
             if rebuild:
                 # removes the target and everything built for it
                 clean = [self.ninja, "-f", manifest, "-t", "clean", target.name()]
-                run_cmd(clean, cwd=self.path)
+                self._run(clean, cwd=self.path)
             cmd = [self.ninja, "-f", manifest, "-j", self._jobs(), target.name()]
-            b, data = run_cmd(cmd, cwd=self.path)
+            b, data = self._run(cmd, cwd=self.path)
         finally:
             for copy in copies:
                 copy.unlink(missing_ok=True)
@@ -167,7 +166,7 @@ class Ninja(Builder):
     def run(self, target: Target) -> list[str]:
         """ runs the target """
         # TODO the build path seems to be arbitrary
-        _, r = run_file(self.path / target.name(), cwd=self.path)
+        _, r = run_file(self.path / target.name(), cwd=self.path, timeout=self._timeout)
         return r
 
     def __version__(self):
@@ -175,7 +174,7 @@ class Ninja(Builder):
             returns the version of the installed/given `cmake`
         """
         cmd = [self.ninja, "--version"]
-        b, data = run_cmd(cmd)
+        b, data = self._run(cmd)
         if b != 0:
             return None
 

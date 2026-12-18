@@ -13,10 +13,10 @@ rule cxx
 
 rule link
   pool = link_pool
-  command = gcc $ldflags $in -o $out
+  command = g++ $ldflags $in -o $out
 
 outdir = build_ninja
-ldflags = -lstdc++ -lm
+ldflags = -lm
 cflags = -DFOO
 cxxflags = $cflags -std=c++11
 

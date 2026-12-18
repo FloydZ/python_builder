@@ -9,8 +9,7 @@ import shlex
 import tempfile
 from pathlib import Path
 
-from .common import Target, Builder, run_cmd
-
+from .common import Builder, Target
 
 # options which take a separate value argument, e.g. `-o out.o`
 _WITH_VALUE = {"-o", "-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include",
@@ -46,7 +45,7 @@ class CompileCommands(Builder):
         """
         :param file: can be one of the following:
             - relative or absolute path to a `compile_commands.json`
-            - relative of absolute path to a directory containing a 
+            - relative of absolute path to a directory containing a
                 `compile_commands.json`
             the `path` can be a `str` or `Path`
         :param build_path:
@@ -85,7 +84,7 @@ class CompileCommands(Builder):
             args = t["arguments"] if "arguments" in t else shlex.split(t["command"])
             tmp = Target(name, os.path.join(self.__build_path, name), args,
                          self.build, self.run,
-                         source_path=source_path)
+                         source_path=source_path, kind="object")
             self._targets.append(tmp)
 
     def available(self):
@@ -119,7 +118,7 @@ class CompileCommands(Builder):
             cmd = cmd + shlex.split(add_flags)
 
         logging.debug(cmd)
-        rc, data = run_cmd(cmd, cwd=tmp_build_path)
+        rc, data = self._run(cmd, cwd=tmp_build_path)
         if rc != 0:
             logging.error("could not build %s %s", cmd, data)
             return False

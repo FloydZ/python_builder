@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ test make.py """
 import os
+
 from build_system_parser.make import Make
 
 TEST_PATH = "test/make/"

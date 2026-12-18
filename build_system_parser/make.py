@@ -2,16 +2,14 @@
 """ wrapper around `make` """
 import logging
 import os.path
-from subprocess import Popen, PIPE, STDOUT
-from os import listdir
-from os.path import isfile, join
 import re
 import tempfile
+from os import listdir
+from os.path import isfile, join
 from pathlib import Path
+from subprocess import PIPE, STDOUT, Popen
 
-from .common import (Target, Builder, check_if_file_or_path_containing,
-                     inject_env, run_cmd)
-
+from .common import Builder, Target, check_if_file_or_path_containing, inject_env
 
 # a rule line in the output of `make -p`, e.g. `all: foo.o bar.o`
 _RE_RULE = re.compile(r"^([^\s#%.:=][^\s:=%]*)\s*::?(?!=)")
@@ -98,8 +96,9 @@ class Make(Builder):
 
         # let make itself parse the Makefile (includes, variables, conditionals)
         # -q: build nothing, -R/-r: ignore builtin variables/rules
-        cmd = [self.make, "-pRrq", "--no-print-directory", "-f", self.__makefile, "-C", self.__path, ":"]
-        _, data = run_cmd(cmd)
+        cmd = [self.make, "-pRrq", "--no-print-directory",
+               "-f", self.__makefile, "-C", self.__path, ":"]
+        _, data = self._run(cmd, merge_stderr=False)
         self.__commands = _parse_database(data)
 
         for k, v in self.__commands.items():
@@ -154,7 +153,7 @@ class Make(Builder):
         command2.append(self.__path)
 
         logging.debug(command2)
-        rc, data = run_cmd(command2, cwd=self.__build_path, env=env)
+        rc, data = self._run(command2, cwd=self.__build_path, env=env)
         if rc != 0:
             logging.error("ERROR Build %d: %s", rc, data)
             return False
@@ -182,7 +181,7 @@ class Make(Builder):
             returns the version of the installed/given `cmake`
         """
         cmd = [self.make, "--version"]
-        b, data = run_cmd(cmd)
+        b, data = self._run(cmd)
         if b != 0:
             return None
 

@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """wrapper around `cargo`"""
 
-import logging
-import re
 import json
+import logging
 import os.path
-from subprocess import Popen, PIPE, STDOUT
+import re
 from os.path import join
 from pathlib import Path
+from subprocess import PIPE, STDOUT, Popen
 
-from .common import Target, Builder, check_if_file_or_path_containing, inject_env, run_cmd
-
+from .common import Builder, Target, check_if_file_or_path_containing, inject_env
 
 # cargo cli flag selecting a target of the given kind, the remaining
 # library kinds (lib, rlib, dylib, cdylib, staticlib, proc-macro) map to --lib
@@ -116,10 +115,10 @@ class Cargo(Builder):
         assert isinstance(kind, str)
         if rebuild:
             # only the package itself, its dependencies stay built
-            run_cmd([self.cargo, "clean", "-p", target.package_id], cwd=self.__path)
+            self._run([self.cargo, "clean", "-p", target.package_id], cwd=self.__path)
         cmd = [self.cargo, "build", "--jobs", self._jobs()] + self.__select(target)
         logging.debug(cmd)
-        rc, data = run_cmd(cmd, cwd=self.__path, env=env)
+        rc, data = self._run(cmd, cwd=self.__path, env=env)
         if rc != 0:
             logging.error("ERROR Build %d: %s", rc, data)
             return False
@@ -137,7 +136,7 @@ class Cargo(Builder):
             logging.error("cannot run the library target %s", target.name())
             return []
         cmd = [self.cargo, subcommand] + self.__select(target)
-        _, r = run_cmd(cmd, cwd=self.__path)
+        _, r = self._run(cmd, cwd=self.__path)
         return r
 
     @staticmethod
@@ -166,7 +165,7 @@ class Cargo(Builder):
     def __version__(self) -> str | None:
         """returns the version of the installed/given `cargo`"""
         cmd = [self.cargo, "--version"]
-        b, data = run_cmd(cmd)
+        b, data = self._run(cmd)
         if b != 0:
             return None
 
@@ -179,7 +178,7 @@ class Cargo(Builder):
         """
         runs:
             cargo metadata --format-version=1 --no-deps
-        :return 
+        :return
         {
             "packages": [
                 {
@@ -253,8 +252,7 @@ class Cargo(Builder):
         }
         """
         cmd = [self.cargo, "metadata", "--format-version=1", "--no-deps"]
-        b, data = run_cmd(cmd, cwd=self.__path)
-        # stderr is merged into the output: skip warnings printed by cargo
+        b, data = self._run(cmd, cwd=self.__path, merge_stderr=False)
         lines = [line for line in data if line.startswith("{")]
         if b != 0 or len(lines) != 1:
             logging.error("cargo metadata failed %d: %s", b, data)

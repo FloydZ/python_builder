@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """ wrapper around `bazel`"""
-import logging
-import tempfile
-import re
-import os
 import itertools
+import logging
+import os
+import re
 import shlex
+import tempfile
 from pathlib import Path
 
-from .common import Target, Builder, run_cmd
+from .common import Builder, Target
 
 
 class Bazel(Builder):
@@ -63,16 +63,17 @@ class Bazel(Builder):
         # and return labels like `//main:hello-world`, `//:root-target`
         kinds = "|".join(self.__all_choices)
         cmd = [self.bazel, "query", "--noshow_progress",
-               f'kind("^({kinds}) rule$", //...)', "--output=label"]
-        rc, data = run_cmd(cmd, cwd=self.__bazel_path)
+               f'kind("^({kinds}) rule$", //...)', "--output=label_kind"]
+        rc, data = self._run(cmd, cwd=self.__bazel_path, merge_stderr=False)
         if rc != 0:
             self._error = True
             logging.error("bazel query failed: %s", data)
             return
-        labels = [line.strip() for line in data if line.startswith("//")]
+        # lines like `cc_binary rule //main:hello-world`
+        found = [line.split() for line in data if " rule //" in line]
         self._targets = [Target(label.split(":")[-1], self.__build_path,
-                                [label], self.build, self.run)
-                         for label in labels]
+                                [label], self.build, self.run, kind=kind)
+                         for kind, _, label in found]
 
     def build(self, target: Target,
               add_flags: str | list[str] = "",
@@ -89,10 +90,10 @@ class Bazel(Builder):
         :return true or false
         """
         if rebuild:
-            run_cmd([self.bazel, "clean"], cwd=self.__bazel_path)
+            self._run([self.bazel, "clean"], cwd=self.__bazel_path)
 
         # next construct the build command
-        cmd = [self.bazel, 'build', "--jobs", self._jobs(), 
+        cmd = [self.bazel, 'build', "--jobs", self._jobs(),
                target.build_commands()[0]]
 
         if flags:
@@ -106,7 +107,7 @@ class Bazel(Builder):
             cmd += [f"--copt={f}"]
 
         logging.debug(cmd)
-        rc, data = run_cmd(cmd, cwd=self.__bazel_path)
+        rc, data = self._run(cmd, cwd=self.__bazel_path)
         if rc != 0:
             logging.error("couldnt build project: %s", data)
             return False
@@ -119,7 +120,7 @@ class Bazel(Builder):
         runs the target
         """
         cmd = [self.bazel, 'run', target.build_commands()[0]]
-        _, ret = run_cmd(cmd, self.__bazel_path)
+        _, ret = self._run(cmd, self.__bazel_path)
         return ret
 
     def available(self) -> bool:
@@ -130,13 +131,13 @@ class Bazel(Builder):
         """
         cmd = [self.bazel, '--version']
         logging.debug(cmd)
-        b, _ = run_cmd(cmd)
+        b, _ = self._run(cmd)
         return b == 0
 
     def __version__(self):
         """ returns the version of the installed/given `bazel` """
         cmd = [self.bazel, "--version"]
-        b, data = run_cmd(cmd)
+        b, data = self._run(cmd)
         if b != 0:
             return None
 
