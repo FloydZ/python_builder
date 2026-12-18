@@ -70,14 +70,15 @@ class Target:
     def __repr__(self) -> str:
         return str(self.__dict__)
 
-    def build(self) -> bool:
+    def build(self, rebuild: bool = True) -> bool:
         """
         NOTE: no additional flags are passed
+        :param rebuild: rebuild the target even if it is up to date
         """
         if not self.__build_function:
             logging.error("no build function")
             return False
-        return self.__build_function(self)
+        return self.__build_function(self, rebuild=rebuild)
 
     def run(self) -> bool | str:
         """
@@ -140,24 +141,20 @@ class Builder:
             return []
         return self._targets
 
-    def target(self, name: str) -> Target | None:
+    def target(self, name: str) -> Target | list[Target]:
         """
-        NOTE: this function fallbacks to the `in` operator if no exact match 
+        NOTE: this function fallbacks to the `in` operator if no exact match
             is found.
         :param name: name of the executable/binary/library
-        :return: the target with the name `name`
+        :return: all targets named `name`, e.g. the library and the binary
+            of a cargo package. A single match is returned as the `Target`
+            itself, no match as an empty list.
         """
-        for t in self.targets():
-            if name == t.name():
-                return t
-
-        # fallback
-        for t in self.targets():
-            if name in t.name():
-                return t
-
-        # should never be reached
-        return None
+        found = [t for t in self.targets() if name == t.name()]
+        if not found:
+            # fallback
+            found = [t for t in self.targets() if name in t.name()]
+        return found[0] if len(found) == 1 else found
 
     def is_valid_target(self, target: str | Target) -> bool:
         """

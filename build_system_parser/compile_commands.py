@@ -12,6 +12,29 @@ from pathlib import Path
 from .common import Target, Builder, run_cmd
 
 
+# options which take a separate value argument, e.g. `-o out.o`
+_WITH_VALUE = {"-o", "-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include",
+               "-imacros", "-x", "-MF", "-MT", "-MQ", "-isysroot", "--sysroot", "-target",
+               "-arch", "-Xclang", "-Xpreprocessor", "-Xassembler", "-Xlinker"}
+# options kept when the compiler flags are replaced: they select the inputs,
+# outputs, includes, defines and the target, they are not compiler flags
+_KEEP = {"-c", "-o", "-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include",
+         "-imacros", "-x", "-isysroot", "--sysroot", "-target", "--target"}
+_KEEP_ATTACHED = ("-o", "-I", "-D", "-U", "-x", "-isystem", "-iquote", "--sysroot=",
+                  "--target=")
+
+
+def _without_flags(args: list[str]) -> list[str]:
+    """ removes the compiler flags from a compile command """
+    ret = args[:1]
+    it = iter(args[1:])
+    for arg in it:
+        value = [next(it, "")] if arg in _WITH_VALUE else []
+        if not arg.startswith("-") or arg in _KEEP or arg.startswith(_KEEP_ATTACHED):
+            ret += [arg] + value
+    return ret
+
+
 class CompileCommands(Builder):
     """
     wrapper for the compile_commands.json file
@@ -33,7 +56,7 @@ class CompileCommands(Builder):
             0 = all available
         """
         super().__init__()
-        self.__error = False
+        self._error = False
 
         assert(nr_threads >= 0)
         self.threads(nr_threads)
@@ -51,7 +74,7 @@ class CompileCommands(Builder):
                 data = json.load(f)
         except Exception as e:
             logging.error(e)
-            self.__error = True
+            self._error = True
             return
 
         for t in data:
@@ -73,22 +96,27 @@ class CompileCommands(Builder):
 
     def build(self, target: Target,
               add_flags: str = "",
-              flags: str = "") -> bool:
+              flags: str = "",
+              rebuild: bool = True) -> bool:
         """
         :param target:
-        :param add_flags:
-        :param flags:
+        :param add_flags: appended to the compile command
+        :param flags: replace the compiler flags of the compile command,
+            inputs, outputs, includes and defines are kept
+        :param rebuild: ignored, the compile command always runs
         return  True on success,
                 False on error
         """
-        _ = add_flags
-        _ = flags
         assert isinstance(target, Target)
-        if self.__error:
+        if self._error:
             return False
 
         tmp_build_path = target.source_path
         cmd = target.build_commands()
+        if flags:
+            cmd = _without_flags(cmd) + shlex.split(flags)
+        elif add_flags:
+            cmd = cmd + shlex.split(add_flags)
 
         logging.debug(cmd)
         rc, data = run_cmd(cmd, cwd=tmp_build_path)

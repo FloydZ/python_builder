@@ -34,6 +34,8 @@ B = find_build_system("path/to/Makefile")
 # afterward the following functions are available
 # get all available targets
 all_targets = B.targets()
+# a single `Target`, or a list if several targets match (e.g. a cargo lib
+# and bin with the same name), or [] if none does
 target = B.target("simple")
 
 # build the target via

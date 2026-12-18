@@ -60,9 +60,6 @@ class Cargo(Builder):
         # that's the full path to the cargo.toml (including the name of the cargo.toml)
         self.__file = Path(os.path.abspath(file))
 
-        # that's only the name of the cargo.tmpl
-        self.__file_name = self.__file.name
-
         # only the path of the cargo.toml
         self.__path = self.__file.parent
 
@@ -97,13 +94,15 @@ class Cargo(Builder):
 
     def build(self,
               target: Target,
-              add_flags: str = "", flags
-              : str = ""):
+              add_flags: str = "",
+              flags: str = "",
+              rebuild: bool = True):
         """
         these flags are injected into `RUSTFLAGS`
         :param target: to build
         :param add_flags: TODO
         :param flags: TODO
+        :param rebuild: rebuild even if up to date (cleans the package first)
         """
         assert isinstance(target, Target)
         if self._error:
@@ -115,6 +114,9 @@ class Cargo(Builder):
 
         kind = target.kind
         assert isinstance(kind, str)
+        if rebuild:
+            # only the package itself, its dependencies stay built
+            run_cmd([self.cargo, "clean", "-p", target.package_id], cwd=self.__path)
         cmd = [self.cargo, "build", "--jobs", self._jobs()] + self.__select(target)
         logging.debug(cmd)
         rc, data = run_cmd(cmd, cwd=self.__path, env=env)

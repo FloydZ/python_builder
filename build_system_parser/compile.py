@@ -67,7 +67,8 @@ class Compile(Builder):
             p.wait()
             return p.returncode == 0
 
-    def build(self, target: Target, add_flags: str = "", flags: str = ""):
+    def build(self, target: Target, add_flags: str = "", flags: str = "",
+              rebuild: bool = True):
         """
         builds the `target` of the Compilefile. Additionally, this functions
         allows to either overwrite all compiler flags in the `Compilefile`

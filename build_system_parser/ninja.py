@@ -10,6 +10,13 @@ from pathlib import Path
 from .common import Target, Builder, check_if_file_or_path_containing, run_cmd, run_file
 
 
+# `$FLAGS` (CMake), `$cflags`, `${cxxflags}`, ... in a rule's command
+_RE_FLAGS_VAR = re.compile(r"\$\{?\w*flags\}?", re.IGNORECASE)
+_RE_INCLUDE = re.compile(r"^(include|subninja)\s+(\S+)\s*$")
+# a compile rule: `command = gcc ... -c $in ...`
+_RE_COMPILE = re.compile(r"^\s+command\s*=.*\s-c\s.*\$in")
+
+
 class Ninja(Builder):
     """
     Abstraction of a Makefile
@@ -98,27 +105,64 @@ class Ninja(Builder):
                 return False
             return True
 
-    def build(self, target: Target, add_flags: str = "", flags: str = ""):
+    def build(self, target: Target, add_flags: str = "", flags: str = "",
+              rebuild: bool = True):
         """
-        TODO flags not supported and build path is not used
+        NOTE: ninja has no way to inject flags, the build runs on temporary
+            copies of the ninja files in which every compile rule is changed.
         :param target: The target to build
-        :param add_flags: Additional compiler flags (not currently used)
-        :param flags: Compiler flags that override existing ones (not currently used)
+        :param add_flags: appended to every compile command
+        :param flags: replace the flag variables (`$FLAGS`, `$cflags`, ...) of
+            every compile command, they are appended if a rule has none
+        :param rebuild: rebuild even if up to date (cleans the target first)
         """
         if self._error:
             return False
             
-        # Note: The add_flags and flags parameters are defined for API compatibility
-        # but are not currently used in this implementation
-            
-        cmd = [self.ninja, "-f", self.ninjafile_name, "-j", self._jobs(), target.name()]
-        b, data = run_cmd(cmd, cwd=self.path)
+        manifest, copies = self.ninjafile_name, []
+        try:
+            if add_flags or flags:
+                manifest = self.__with_flags(self.ninjafile_name, add_flags, flags, copies)
+            if rebuild:
+                # removes the target and everything built for it
+                clean = [self.ninja, "-f", manifest, "-t", "clean", target.name()]
+                run_cmd(clean, cwd=self.path)
+            cmd = [self.ninja, "-f", manifest, "-j", self._jobs(), target.name()]
+            b, data = run_cmd(cmd, cwd=self.path)
+        finally:
+            for copy in copies:
+                copy.unlink(missing_ok=True)
         if b != 0:
             logging.error("ninja build failed %d: %s", b, data)
             return False
 
         target.is_build()
         return True
+
+    def __with_flags(self, name: str, add_flags: str, flags: str,
+                     copies: list[Path]) -> str:
+        """
+        writes a copy of the ninja file `name` (and of the files it includes)
+        with the flags applied to all compile rules.
+        :return the name of the copy, relative to the ninja working dir
+        """
+        new_flags = (flags or add_flags).replace("$", "$$")
+        lines = []
+        for line in (self.path / name).read_text(encoding="utf-8").splitlines():
+            include = _RE_INCLUDE.match(line)
+            if include and "$" not in include.group(2):
+                line = f"{include.group(1)} " + self.__with_flags(
+                    include.group(2), add_flags, flags, copies)
+            elif _RE_COMPILE.match(line):
+                if flags and _RE_FLAGS_VAR.search(line):
+                    line = _RE_FLAGS_VAR.sub(lambda _: new_flags, line)
+                else:
+                    line += " " + new_flags
+            lines.append(line)
+        copy = self.path / f".bsp-{os.getpid()}-{len(copies)}.ninja"
+        copy.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        copies.append(copy)
+        return copy.name
 
     def run(self, target: Target) -> list[str]:
         """ runs the target """

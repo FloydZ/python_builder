@@ -86,9 +86,6 @@ class Make(Builder):
         # that's the full path to the makefile (including the name of the makefile)
         self.__makefile = Path(os.path.abspath(makefile))
 
-        # that's only the name of the makefile
-        self.__makefile_name = self.__makefile.name
-
         # only the path of the makefile
         self.__path = self.__makefile.parent
 
@@ -114,7 +111,8 @@ class Make(Builder):
 
     def build(self, target: Target,
               add_flags: str = "",
-              flags: str = "") -> bool:
+              flags: str = "",
+              rebuild: bool = True) -> bool:
         """
         builds the `target` of the Makefile. Additionally, this functions
         allows to either overwrite all compiler flags in the `Makefile`
@@ -128,6 +126,7 @@ class Make(Builder):
         :param target: to build
         :param add_flags:
         :param flags
+        :param rebuild: rebuild even if up to date (`make -B`)
         """
         assert isinstance(target, Target)
         if self._error:
@@ -142,7 +141,9 @@ class Make(Builder):
         inject_env(env, "CFLAGS", add_flags, flags)
         inject_env(env, "CXXFLAGS", add_flags, flags)
 
-        command2 = [self.make, target.name(), "-B", "-j", self._jobs()]
+        command2 = [self.make, target.name(), "-j", self._jobs()]
+        if rebuild:
+            command2.append("-B")
 
         # add the path to the makefile
         command2.append("-f")
@@ -206,5 +207,5 @@ def is_makefile_in_dir(path: str) -> None | Make:
     files = [f for f in listdir(path) if isfile(join(path, f))]
     for f in files:
         if f == "Makefile":
-            return Make(path+f)
+            return Make(join(path, f))
     return None

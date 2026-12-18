@@ -44,8 +44,13 @@ files.
 - CMake: the project is re-configured with
   `-DCMAKE_C_FLAGS`/`-DCMAKE_CXX_FLAGS` on every build. Environment
   `CFLAGS` is only read when the cache is first created.
-- Cargo: `RUSTFLAGS`. Bazel: one `--copt` per flag (`flags` is not supported).
-- Ninja and compile_commands ignore flags.
+- Cargo: `RUSTFLAGS`. Bazel: one `--copt` per flag; `flags` also disables the
+  toolchain's `default_compile_flags` feature.
+- Ninja: the build runs on temporary copies of the ninja files (incl.
+  `include`/`subninja`) whose compile rules (`... -c $in`) are rewritten:
+  `add_flags` are appended, `flags` replace the rule's `$...flags` variables.
+- compile_commands: `add_flags` are appended; `flags` drop the compiler flags
+  but keep inputs, outputs, `-I`/`-D`/`-U`/`-include`/`-x`/sysroot/target.
 
 ## Tests
 
@@ -80,16 +85,19 @@ These worked well as targets:
 
 ## Known gotchas / open issues
 
-- `Builder.target(name)` returns the first exact match, then falls back to a
-  substring match. Names can collide: in cargo the lib and bin of `hexyl` are
-  both named `hexyl`, and ninja names include the output dir
-  (`build_ninja/simple`).
+- `Builder.target(name)` returns all exact matches, or if there are none all
+  substring matches; a single match is returned as the `Target` itself, none
+  as `[]`. Names can collide: in cargo the lib and bin of `hexyl` are both
+  named `hexyl`, and ninja names include the output dir (`build_ninja/simple`).
 - `Target(**kwargs)` stores extra kwargs as attributes. Cargo's `kind=` shadows
   the `Target.kind()` method.
 - `clean_lines` left-strips every output line, so indentation in tool output
   is lost.
-- Make builds pass `-B` (always rebuild). Recipes that are not idempotent then
-  fail on the second build, e.g. cJSON's `ln -s` when the symlink exists.
+- `build(..., rebuild=True)` is the default for every builder: Make passes
+  `-B`, CMake `--clean-first`, Ninja/Cargo clean the target/package first,
+  Bazel runs `bazel clean` (no per-target clean exists). `make -B` is
+  inherited by recursive makes through `MAKEFLAGS` and breaks some projects
+  (redis, fd, cJSON's `ln -s`); use `rebuild=False` for those.
 - CMake's default build dir is a fresh `mkdtemp` per instance. Pass
   `build_path` to reuse one.
 - `ripgrep` metadata includes many workspace members. Cargo builds pass

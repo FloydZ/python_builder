@@ -8,7 +8,6 @@ import json
 from subprocess import Popen, PIPE, STDOUT
 from pathlib import Path
 
-from .make import Make
 from .common import (Target, Builder, check_if_file_or_path_containing, inject_env,
                      clean_lines, run_cmd)
 
@@ -39,7 +38,6 @@ class CMake(Builder):
 
         self._error = False
 
-        self.make = Make.CMD
         self.cmake = cmake_bin or CMake.CMD
 
         cmake_file = check_if_file_or_path_containing(cmake_file, "CMakeLists.txt")
@@ -119,17 +117,21 @@ class CMake(Builder):
                 return False
         return True
 
-    def build(self, target: Target, add_flags: str = "", flags: str = "") ->bool :
+    def build(self, target: Target, add_flags: str = "", flags: str = "",
+              rebuild: bool = True) -> bool:
         """
         :param target:
         :param add_flags:
         :param flags
+        :param rebuild: rebuild even if up to date (`--clean-first`)
         """
         if self._error:
             return False
 
         cmd = [self.cmake, '--build', self.__build_path, '--parallel', self._jobs(),
                '--target', target.name()]
+        if rebuild:
+            cmd.append("--clean-first")
 
         # CMake reads CFLAGS/CXXFLAGS only when the cache is first created,
         # so pass the flags explicitly by re-configuring the project.

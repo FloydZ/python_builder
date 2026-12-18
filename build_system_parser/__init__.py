@@ -53,9 +53,13 @@ def main():
     try:
         builder = builder_class(args.path)
         target = builder.target(args.target)
-        if target is None:
+        if not target:
             names = [t.name() for t in builder.targets()]
             print(f"Target '{args.target}' not found in available targets: {names}")
+            sys.exit(1)
+        if isinstance(target, list):
+            names = [t.name() for t in target]
+            print(f"Target '{args.target}' is ambiguous, it matches: {names}")
             sys.exit(1)
         if not builder.build(target):
             print(f"Failed to build target '{args.target}' using {args.builder}.")

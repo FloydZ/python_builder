@@ -7,7 +7,6 @@ import os
 import itertools
 import shlex
 from pathlib import Path
-from typing import Any
 
 from .common import Target, Builder, run_cmd
 
@@ -17,12 +16,6 @@ class Bazel(Builder):
     This class wraps the functionality of `Bazel`.
     """
     CMD = "bazel"
-
-    # build_target: //main:hello-world
-    # returns: {"label": "hello-world", "path": "bazel-out/k8-fastbuild/bin/main/hello-world"}
-    get_build_path_cmd = ("bazel cquery ${build_target} --output=starlark "
-                          "--starlark:expr='{\"label\": target.label.name, \"path\": target.files."
-                          "to_list()[0].path}'")
 
 
     def __init__(self, bazel_path: str | Path,
@@ -83,21 +76,28 @@ class Bazel(Builder):
 
     def build(self, target: Target,
               add_flags: str | list[str] = "",
-              flags: str = "") -> bool :
+              flags: str = "",
+              rebuild: bool = True) -> bool:
         """
         :param target: target to build
         :param add_flags: if passed will be appended to the original flags
         :param flags: if this flag is set, all compiler flags (even the original)
-            ones will be overwritten. TODO not supported
+            ones will be overwritten: the toolchain's default compile flags
+            (-Wall, -fstack-protector, ...) are disabled
+        :param rebuild: rebuild even if up to date. NOTE: bazel has no
+            per-target clean, this runs `bazel clean` for the whole workspace
         :return true or false
         """
-        # run bazel sync first, to make sure that all dependencies are there.
-        # self.__run(["sync"])
+        if rebuild:
+            run_cmd([self.bazel, "clean"], cwd=self.__bazel_path)
 
         # next construct the build command
         cmd = [self.bazel, 'build', "--jobs", self._jobs(), 
                target.build_commands()[0]]
 
+        if flags:
+            cmd.append("--features=-default_compile_flags")
+            add_flags = flags
         if isinstance(add_flags, str):
             # same format as for the other builders, e.g. "-O3 -march=native"
             add_flags = shlex.split(add_flags)
@@ -149,78 +149,6 @@ class Bazel(Builder):
     def __str__(self):
         """ print only the name """
         return "bazel runner"
-
-    @staticmethod
-    def extract_rule_name(rule_list) -> list[str]:
-        """
-        :param rule_list
-        """
-        def _split_rule(x) -> str:
-            try:
-                return x.split('"')[1]
-            except IndexError:
-                return ""
-
-        result = [_split_rule(x) for x in rule_list]
-        return result
-
-    @staticmethod
-    def extract_specific_rule(rule_type,
-                              content) -> list[str]:
-        """
-        :param rule_type:
-        :param content:
-        :param target_path:
-        """
-        regex_rule = "\\(\\n.*"
-        rules = re.findall(f'{rule_type}{regex_rule}', content)
-        rule_names = Bazel.extract_rule_name(rules)
-        return rule_names
-
-    @staticmethod
-    def extract_bazel_rules(filename,
-                            ws_dir,
-                            filtered_choices: list[str]) -> list[list[str]]:
-        """
-        :param filename: path to a `BUILD` file
-        :param ws_dir: working dir
-        :param filtered_choices: something like:
-            ['cc_binary', 'cc_library', ... ]
-        :return [
-            # build command         target name
-            [//main:hello-world, hello-world],
-            [//main:hello-greet, hello-greet],
-        ]
-        """
-        # remove the `BUILD` from `filename`
-        dirname =os.path.dirname(filename)
-        # generate: `//main:hello-world`, which is something like the build commands
-        target_path = f'/{dirname.split(ws_dir)[1]}:'
-        with open(filename, encoding='utf-8') as f:
-            content = f.read()
-            out = [Bazel.extract_specific_rule(opt, content)
-                for _, opt in enumerate(filtered_choices)]
-            out = [o for o in out if len(o) > 0]
-            out = list(itertools.chain(*out))
-            out = [[target_path+o, o] for o in out]
-            return out
-
-    @staticmethod
-    def bzlst(build_files: list[Any],
-              ws_dir: str,
-              filtered_choices: list[str]):
-        """
-        :param build_files: list/generator of `BUILD` files
-        :param ws_dir: working dir
-        :param filtered_choices: something like:
-            ['cc_binary', 'cc_library', ... ]
-        :return [
-
-        ]
-        """
-        output_str = [Bazel.extract_bazel_rules(f, ws_dir, filtered_choices) for f in build_files]
-        flatten_lst = list(itertools.chain(*output_str))
-        return flatten_lst
 
     @staticmethod
     def find_build_files(path: str):

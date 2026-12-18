@@ -113,3 +113,9 @@ def test_cmake_configure_failure_sets_error(tmp_path):
                                              "project(p C)\nmessage(FATAL_ERROR nope)\n")
     c = CMake(tmp_path, build_path=tmp_path / "build")
     assert c._error
+
+
+def test_is_makefile_in_dir():
+    """ the path was built as `path + "Makefile"`, without a separator """
+    from build_system_parser.make import is_makefile_in_dir
+    assert isinstance(is_makefile_in_dir(str(TEST_DIR / "make")), Make)
